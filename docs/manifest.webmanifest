@@ -1,0 +1,18 @@
+{
+  "id": "odhaczone",
+  "name": "Odhaczone – wspólna lista miesiąca",
+  "short_name": "Odhaczone",
+  "lang": "pl",
+  "description": "Cele na miesiąc: Justyna, Marcin, Wspólne – synchronizowane między dwoma telefonami.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F5F4F1",
+  "theme_color": "#F5F4F1",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
