@@ -1,10 +1,10 @@
 /* ===== Odhaczone – wspólna lista celów na miesiąc ===== */
 'use strict';
 
-const VERSION = '1.0';
+const VERSION = '2.0';
 const LS_DATA = 'odh-data-v1', LS_DEV = 'odh-device-v1';
 const OWNERS = ['justyna', 'marcin', 'wspolne'];
-const TYPES = ['cats', 'goals', 'checks', 'cfg'];
+const TYPES = ['cats', 'goals', 'checks', 'cfg', 'logs'];
 const MONTHS = ['styczeń', 'luty', 'marzec', 'kwiecień', 'maj', 'czerwiec', 'lipiec', 'sierpień', 'wrzesień', 'październik', 'listopad', 'grudzień'];
 const MONTHS_GEN = ['stycznia', 'lutego', 'marca', 'kwietnia', 'maja', 'czerwca', 'lipca', 'sierpnia', 'września', 'października', 'listopada', 'grudnia'];
 const DAYS = ['niedziela', 'poniedziałek', 'wtorek', 'środa', 'czwartek', 'piątek', 'sobota'];
@@ -61,6 +61,7 @@ const DEF_DEV = {
   greet: true, greetText: '',
   confetti: true, vibrate: true, notify: true,
   syncUrl: '', syncKey: '', syncEvery: 15,
+  showGoals: true, showPct: false, quickCats: 8, showRecent: true, cheer: true, showStreak: true,
   collapsed: {}
 };
 
@@ -126,7 +127,7 @@ const timeAgo = ms => {
 };
 
 /* ---------- stan ---------- */
-let D = load(LS_DATA, null) || { cats: {}, goals: {}, checks: {}, cfg: {}, rev: 0, dirty: {} };
+let D = load(LS_DATA, null) || { cats: {}, goals: {}, checks: {}, cfg: {}, logs: {}, rev: 0, dirty: {} };
 TYPES.forEach(t => { D[t] = D[t] || {}; });
 D.dirty = D.dirty || {}; D.rev = D.rev || 0;
 let V = Object.assign(clone(DEF_DEV), load(LS_DEV, {}));
@@ -147,10 +148,14 @@ const UI = {
   q: '',
   cat: '',
   calOpen: null,
+  qa: '', qcat: '', qlink: '', qmore: false, justAdded: '', bf: '',
   sync: { st: 'off', msg: '', at: 0 }
 };
 
-function saveData() { try { localStorage.setItem(LS_DATA, JSON.stringify(D)); } catch (e) { toast('Brak miejsca w pamięci telefonu'); } }
+let LX = null;
+function linkIdx() { if (!LX) { LX = {}; Object.values(D.logs).forEach(l => { if (!l.del && l.g) (LX[l.g] = LX[l.g] || []).push(l.date); }); } return LX; }
+const linked = (g, pfx) => (linkIdx()[g.id] || []).filter(d => d.startsWith(pfx)).length;
+function saveData() { LX = null; try { localStorage.setItem(LS_DATA, JSON.stringify(D)); } catch (e) { toast('Brak miejsca w pamięci telefonu'); } }
 function saveDev() { try { localStorage.setItem(LS_DEV, JSON.stringify(V)); } catch (e) { } }
 
 function put(t, obj, quiet) {
@@ -187,14 +192,14 @@ function scheduledDates(g, ym) {
   return out;
 }
 function progress(g, ym) {
-  if (g.kind === 'count') { const t = Math.max(1, g.target || 1), v = chkV(g.id + '@' + ym); return { done: Math.min(v, t), raw: v, total: t, pct: Math.min(1, v / t) }; }
+  if (g.kind === 'count') { const t = Math.max(1, g.target || 1), v = chkV(g.id + '@' + ym) + linked(g, ym); return { done: Math.min(v, t), raw: v, total: t, pct: Math.min(1, v / t) }; }
   if (g.kind === 'days') {
     const ds = scheduledDates(g, ym); let d = 0;
-    ds.forEach(s => { if (chkV(g.id + '@' + s)) d++; });
+    ds.forEach(s => { if (chkV(g.id + '@' + s) || linked(g, s)) d++; });
     const t = g.target ? Math.min(g.target, ds.length) || ds.length : ds.length;
     return { done: d, total: t, pct: t ? Math.min(1, d / t) : 0, dates: ds };
   }
-  const v = chkV(g.id + '@' + ym) ? 1 : 0;
+  const v = chkV(g.id + '@' + ym) || linked(g, ym) ? 1 : 0;
   return { done: v, total: 1, pct: v };
 }
 const isDone = (g, ym) => progress(g, ym).pct >= 1;
@@ -293,7 +298,7 @@ function navHtml(tab) {
     return `<button class="${tab === o ? 'on' : ''}" data-a="tab" data-v="${o}">${icn}<span>${esc(p.name)}</span></button>`;
   });
   if (V.showStats) items.push(`<button class="${tab === 'stats' ? 'on' : ''}" data-a="tab" data-v="stats"><span class="nav-ic">${ic('chart', 20)}</span><span>Bilans</span></button>`);
-  return `<nav class="nav">${items.join('')}</nav>` + (tab !== 'stats' ? `<button class="fab" data-a="add" aria-label="Dodaj cel">${ic('plus', 28, 2)}</button>` : '');
+  return `<nav class="nav">${items.join('')}</nav>` + (tab !== 'stats' ? `<button class="fab" data-a="addlog" aria-label="Dodaj zrobione">${ic('plus', 28, 2)}</button>` : '');
 }
 
 function syncDot() {
@@ -354,58 +359,202 @@ function sortGoals(gs, ym) {
   });
 }
 
+/* ---------- dziennik: to, co zrobione ---------- */
+const VERB = { justyna: 'zrobiłaś', marcin: 'zrobiłeś', wspolne: 'zrobiliście' };
+const MONTHS_LOC = ['styczniu', 'lutym', 'marcu', 'kwietniu', 'maju', 'czerwcu', 'lipcu', 'sierpniu', 'wrześniu', 'październiku', 'listopadzie', 'grudniu'];
+const CHEERS = [
+  ['Każda mała rzecz się liczy – dopisz pierwszą.', 'Dzień dopiero się rozkręca.', 'Nawet spacer czy telefon do bliskich to coś.'],
+  ['Dobry początek!', 'Jest pierwsza – super.', 'Pierwsza rzecz odhaczona.'],
+  ['Ładnie idzie!', 'Dzień nabiera kształtu.', 'Krok po kroku.'],
+  ['Produktywny dzień!', 'Sporo się dzieje – brawo.', 'Ten dzień się liczy.'],
+  ['Co za dzień! 🔥', 'Imponująco!', 'Pełnia możliwości 🌟']
+];
+function cheer(n, seed) { const lvl = n === 0 ? 0 : n === 1 ? 1 : n < 4 ? 2 : n < 7 ? 3 : 4; const a = CHEERS[lvl]; return a[(seed || 0) % a.length]; }
+const logsAll = () => Object.values(D.logs).filter(l => !l.del);
+const thingWord = n => plural(n, 'rzecz', 'rzeczy', 'rzeczy');
+const hhmm = ms => { const d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+
+function doneMap(owners) {
+  const m = {}, add = (d, it) => (m[d] = m[d] || []).push(it);
+  logsAll().forEach(l => { if (owners.includes(l.owner)) add(l.date, { k: 'log', id: l.id, l, t: l.c || l.u, cat: l.cat, title: l.title, by: l.by, o: l.owner, w: 1 }); });
+  Object.values(D.checks).forEach(c => {
+    if (c.del || !(c.v > 0)) return;
+    const g = D.goals[c.g]; if (!g || g.del || !owners.includes(g.owner)) return;
+    const key = c.id.slice(c.id.indexOf('@') + 1), isDay = key.length > 7;
+    add(isDay ? key : ymd(new Date(c.u)), { k: 'goal', id: c.id, g, c, key, t: c.u, cat: g.cat, title: g.title, by: c.by, o: g.owner, w: g.kind === 'count' ? c.v : 1 });
+  });
+  Object.values(m).forEach(a => a.sort((x, y) => (y.t || 0) - (x.t || 0)));
+  return m;
+}
+const weight = arr => (arr || []).reduce((s, i) => s + i.w, 0);
+function monthDone(map, ym) { let n = 0, days = 0; Object.keys(map).forEach(d => { if (d.slice(0, 7) === ym && map[d].length) { n += weight(map[d]); days++; } }); return { n, days }; }
+function streak(map) {
+  const d = new Date(); if (!(map[ymd(d)] || []).length) d.setDate(d.getDate() - 1);
+  let n = 0; while ((map[ymd(d)] || []).length) { n++; d.setDate(d.getDate() - 1); }
+  return n;
+}
+function recentTitles(o, catId, exclude) {
+  const f = {};
+  logsAll().forEach(l => {
+    if (l.owner !== o || (catId && l.cat !== catId)) return;
+    const k = l.title.trim().toLowerCase();
+    const x = f[k] = f[k] || { title: l.title.trim(), cat: l.cat, n: 0, t: 0 }; x.n++; x.t = Math.max(x.t, l.c || l.u || 0);
+  });
+  let arr = Object.values(f).filter(x => !exclude.includes(x.title.toLowerCase())).sort((a, b) => b.n - a.n || b.t - a.t);
+  if (arr.length < 4) {
+    const base = catId ? [catId] : ['trening', 'czytanie', 'sprzatanie', 'jezyki'];
+    base.forEach(c => (SUGG[c] || []).slice(0, catId ? 6 : 2).forEach(s => { if (!arr.some(x => x.title.toLowerCase() === s.toLowerCase()) && !exclude.includes(s.toLowerCase())) arr.push({ title: s, cat: c, n: 0, sugg: true }); }));
+  }
+  return arr.slice(0, catId ? 8 : 7);
+}
+const KEYWORDS = {
+  jezyki: ['niemiec', 'angiel', 'włosk', 'hiszp', 'francus', 'ukraiń', 'rosyj', 'łacin', 'język', 'słówk', 'duolingo', 'fiszk'],
+  trening: ['trening', 'siłown', 'bieg', 'basen', 'pływ', 'rower', 'joga', 'jogi', 'ćwicz', 'pompk', 'crossfit', 'fitness', 'rozciąg'],
+  czytanie: ['czyta', 'stron', 'książk', 'lektur', 'rozdział', 'reportaż'],
+  sprzatanie: ['sprząt', 'odkurz', 'pranie', 'prasow', 'zmyw', 'mycie', 'umyć', 'porząd', 'łazienk', 'okna', 'śmieci'],
+  jedzenie: ['gotow', 'obiad', 'kolacj', 'śniadan', 'przepis', 'piecz', 'restaurac', 'zup'],
+  podcasty: ['podcast', 'audiobook', 'odcinek'],
+  film: ['film', 'serial', 'kino', 'netflix'],
+  praca: ['prac', 'projekt', 'mail', 'spotkan', 'raport', 'sprawdzian', 'kartkówk'],
+  zdrowie: ['lekarz', 'dentyst', 'badani', 'wod', 'suplement', 'witamin'],
+  sen: ['drzemk', 'odpoczyn', 'relaks', 'wyspa'],
+  spacery: ['spacer', 'las', 'park', 'wycieczk', 'kroków'],
+  finanse: ['budżet', 'oszczęd', 'rachun', 'faktur'],
+  dom: ['kwiat', 'naprawa', 'zakupy', 'pościel', 'ogród'],
+  relacje: ['randk', 'rodzic', 'znajom', 'mama', 'tata', 'babci', 'przyjaci'],
+  kultura: ['teatr', 'koncert', 'wystaw', 'muzeum', 'opera'],
+  muzyka: ['muzyk', 'album', 'gitar', 'pianin', 'playlist']
+};
+function guessCat(title) {
+  const t = title.trim().toLowerCase();
+  const l = logsAll().sort((a, b) => (b.u || 0) - (a.u || 0)).find(x => x.title.trim().toLowerCase() === t); if (l) return l.cat;
+  const g = Object.values(D.goals).find(x => !x.del && x.title.trim().toLowerCase() === t); if (g) return g.cat;
+  for (const [id, keys] of Object.entries(KEYWORDS)) if (D.cats[id] && !D.cats[id].del && keys.some(k => t.includes(k))) return id;
+  for (const [id, list] of Object.entries(SUGG)) if (list.some(s => t.includes(s.toLowerCase()) || s.toLowerCase().includes(t))) return id;
+  const c = cats().find(c => t.includes(c.name.toLowerCase().slice(0, 5))); if (c) return c.id;
+  return 'inne';
+}
+function catUsage(o) {
+  const u = {}; logsAll().forEach(l => { if (l.owner === o) u[l.cat] = (u[l.cat] || 0) + 1; });
+  return cats().slice().sort((a, b) => (u[b.id] || 0) - (u[a.id] || 0) || (a.order || 0) - (b.order || 0));
+}
+function addLog(o, data) {
+  const title = (data.title || '').trim(); if (!title) return;
+  const before = weight(doneMap([o])[UI.sel]);
+  const l = { id: uid(), owner: o, date: UI.sel, title, cat: data.cat || guessCat(title), note: data.note || '', g: data.g || '', by: V.me || '', c: Date.now() };
+  UI.justAdded = l.id;
+  put('logs', l, true);
+  UI.qa = ''; UI.qlink = '';
+  buzz(18);
+  const n = before + 1;
+  if (n === 5 || n === 10 || n === 15) confetti();
+  if (l.g && D.goals[l.g] && isDone(D.goals[l.g], UI.sel.slice(0, 7))) { confetti(); toast(`Cel osiągnięty: <b>${esc(D.goals[l.g].title)}</b> 🎉`); }
+  render(); refreshSheet();
+  setTimeout(() => { UI.justAdded = ''; }, 800);
+}
+
 function viewList(o) {
-  const ym = UI.month, isCur = ym === thisMonth();
-  const all = goalsFor(o, ym);
-  const st = monthStats(o, ym);
+  const sel = UI.sel, ym = sel.slice(0, 7); UI.month = ym;
+  const isToday = sel === today();
+  const map = doneMap([o]);
+  const items = map[sel] || [];
+  const md = monthDone(map, ym), st = streak(map), nDay = weight(items);
+  const mi = parseD(sel).getMonth();
   let h = topbar(o);
-  h += `<div class="hero"><h1>${greeting(o)}</h1><div class="date">${o === 'wspolne' ? esc(person('justyna').name) + ' &amp; ' + esc(person('marcin').name) + ' · ' : ''}${esc(dateLong(today()))}</div></div>`;
-  h += `<div class="monthnav">
-    <div class="m"><button data-a="month" data-v="-1" aria-label="Poprzedni miesiąc">${ic('left', 20)}</button><span class="lbl">${monthLabel(ym)}</span><button data-a="month" data-v="1" aria-label="Następny miesiąc">${ic('right', 20)}</button></div>
-    <div class="prog"><span>${st.n ? `${st.done}/${st.n} ${plural(st.n, 'cel', 'cele', 'celów')}` : ''}</span><div class="ring">${ringSvg(st.pct)}<b>${Math.round(st.pct * 100)}%</b></div></div>
+  h += `<div class="hero"><h1>${greeting(o)}</h1><div class="date">${o === 'wspolne' ? esc(person('justyna').name) + ' &amp; ' + esc(person('marcin').name) + ' · ' : ''}Liczy się to, co się udało</div></div>`;
+  h += `<div class="daynav"><button data-a="dstep" data-v="-1" aria-label="Poprzedni dzień">${ic('left', 20)}</button>
+    <label class="dlbl"><span>${isToday ? 'Dziś' : sel === ymd(new Date(Date.now() - 864e5)) ? 'Wczoraj' : DAYS[parseD(sel).getDay()].replace(/^./, c => c.toUpperCase())}</span><small>${esc(dateLong(sel))}</small><input type="date" data-ch="seldate" value="${sel}" aria-label="Wybierz dzień"></label>
+    <button data-a="dstep" data-v="1" aria-label="Następny dzień">${ic('right', 20)}</button></div>`;
+  h += `<div class="mchips"><span class="mchip">✓ <b>${md.n}</b> ${thingWord(md.n)} w ${MONTHS_LOC[mi]}</span><span class="mchip"><b>${md.days}</b> ${plural(md.days, 'dzień', 'dni', 'dni')}</span>${V.showStreak && st > 1 ? `<span class="mchip">🔥 <b>${st}</b> z rzędu</span>` : ''}${!isToday ? `<button class="mchip" data-a="seltoday">↩ Dziś</button>` : ''}</div>`;
+  if (V.showCal) h += calendarHtml(o, map);
+  h += quickCard(o, sel, items);
+
+  // zrobione tego dnia
+  h += secHead('wins', `${isToday ? 'Zrobione dziś' : 'Zrobione'} (${nDay})`);
+  if (!isClosed('wins')) {
+    if (V.cheer) h += `<div class="cheer">${cheer(nDay, parseD(sel).getDate())}</div>`;
+    h += items.length ? `<div class="list">${items.map(it => winCard(it)).join('')}</div>` : `<div class="empty soft"><div class="big">🌱</div><div>${isToday ? 'Wpisz wyżej albo stuknij podpowiedź – nawet drobiazg.' : 'Tego dnia nic nie zapisano. Możesz dopisać to, co pamiętasz.'}</div></div>`;
+  }
+
+  // w planie na ten dzień (cele „dni tygodnia”)
+  if (V.showGoals) {
+    const plan = goalsFor(o, ym).filter(g => scheduledOn(g, sel) && !dayDone(g, sel)).sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
+    if (plan.length) {
+      h += secHead('plan', `W planie${isToday ? ' na dziś' : ''} (${plan.length})`);
+      if (!isClosed('plan')) h += `<div class="list">${plan.map(g => dayCard(g, sel)).join('')}</div>`;
+    }
+    h += goalsSection(o, ym);
+  }
+  return h;
+}
+
+function quickCard(o, sel, items) {
+  const isToday = sel === today();
+  const q = isToday ? `Co dziś ${VERB[o]}?` : `Co ${VERB[o]} ${dateShort(sel)}?`;
+  const all = catUsage(o), n = V.quickCats === 0 || UI.qmore ? all.length : V.quickCats;
+  const shown = all.slice(0, n);
+  if (UI.qcat && !shown.some(c => c.id === UI.qcat)) shown.unshift(cat(UI.qcat));
+  const done = items.map(i => i.title.trim().toLowerCase());
+  const rec = V.showRecent ? recentTitles(o, UI.qcat, done) : [];
+  const ym = sel.slice(0, 7);
+  const links = V.showGoals && (UI.qcat || UI.qlink) ? goalsFor(o, ym).filter(g => (!UI.qcat || g.cat === UI.qcat || g.id === UI.qlink) && !isDone(g, ym) && !(g.kind === 'days' && !scheduledOn(g, sel))).slice(0, 6) : [];
+  return `<div class="quick-card">
+    <div class="qc-h">${esc(q)}</div>
+    <div class="qc-in"><input id="qa" data-in="qa" value="${esc(UI.qa)}" placeholder="np. trening, 30 stron, sprzątanie kuchni" maxlength="120" autocomplete="off" enterkeyhint="done"><button class="qc-btn" data-a="qadd" aria-label="Dodaj">${ic('plus', 22, 2.4)}</button></div>
+    <div class="qc-cats">${shown.map(c => `<button class="qchip ${UI.qcat === c.id ? 'on' : ''}" style="--cc:${c.color}" data-a="qcat" data-v="${c.id}">${c.emoji} ${esc(c.name)}</button>`).join('')}${V.quickCats && all.length > V.quickCats ? `<button class="qchip" data-a="qmore">${UI.qmore ? 'mniej' : 'więcej…'}</button>` : ''}</div>
+    ${links.length ? `<div class="qc-sub">Zalicz też do celu</div><div class="qc-recent qc-link">${links.map(g => `<button class="rchip ${UI.qlink === g.id ? 'on' : ''}" data-a="qlink" data-v="${g.id}">${cat(g.cat).emoji} ${esc(g.title)}</button>`).join('')}</div>` : ''}
+    ${rec.length ? `<div class="qc-sub">${UI.qcat ? 'Szybko dodaj' : 'Ostatnio i często'} · jedno stuknięcie</div><div class="qc-recent">${rec.map(r => `<button class="rchip" data-a="rq" data-t="${esc(r.title)}" data-c="${r.cat}">${cat(r.cat).emoji} ${esc(r.title)}</button>`).join('')}</div>` : ''}
   </div>`;
-  if (V.showSearch) h += `<label class="search">${ic('search', 20)}<input id="q" type="search" placeholder="Szukaj" value="${esc(UI.q)}" data-in="q" autocomplete="off"></label>`;
-  if (V.showChips && all.length) {
+}
+
+function winCard(it, showOwner) {
+  const c = cat(it.cat);
+  let meta = `<span class="tag">${c.emoji} ${esc(c.name)}</span>`;
+  if (it.t && ymd(new Date(it.t)) === (it.k === 'log' ? it.l.date : it.key && it.key.length > 7 ? it.key : ymd(new Date(it.t)))) meta += `<span class="tag">${ic('clock', 14)} ${hhmm(it.t)}</span>`;
+  if (it.k === 'goal') {
+    const ym = it.key.length > 7 ? it.key.slice(0, 7) : it.key;
+    meta += `<span class="tag goal">${ic('flag', 12)} cel${it.g.kind === 'count' ? ` · ${progress(it.g, ym).raw}/${it.g.target}` : ''}</span>`;
+  } else if (it.l.g && D.goals[it.l.g] && !D.goals[it.l.g].del) meta += `<span class="tag goal">→ ${esc(D.goals[it.l.g].title)}</span>`;
+  if (it.k === 'log' && it.l.note && V.showNotes) meta += `</div><div class="note">${esc(it.l.note)}`;
+  const act = it.k === 'log' ? `data-a="openlog" data-v="${it.id}"` : `data-a="open" data-g="${it.g.id}"`;
+  const right = showOwner ? avatar(it.o, 'sm') : (it.o === 'wspolne' && it.by ? avatar(it.by, 'sm') : '');
+  return `<div class="card win ${V.catTint ? 'tint' : ''} ${UI.justAdded === it.id ? 'new' : ''}" style="--cc:${c.color}">
+    <span class="chk on">${ic('check', 16, 3)}</span>
+    <div class="body" ${act}><div class="title">${esc(it.title)}</div><div class="meta">${meta}</div></div>${right}</div>`;
+}
+
+const dayDone = (g, d) => !!(chkV(g.id + '@' + d) || linked(g, d));
+const isClosed = k => k === 'goals' ? V.collapsed.goals !== false : !!V.collapsed[k];
+
+function goalsSection(o, ym) {
+  const all = goalsFor(o, ym), closed = isClosed('goals');
+  const st = monthStats(o, ym);
+  const m = MONTHS[parseD(ym + '-01').getMonth()];
+  let h = `<div class="sec-h ${closed ? 'closed' : ''}"><button class="tg" data-a="collapse" data-v="goals">Cele na ${m} <span class="sub">${all.length ? (V.showPct ? Math.round(st.pct * 100) + '%' : `${st.done}/${st.n}`) : 'opcjonalne'}</span> ${ic('down', 18, 2)}</button><span class="sp"></span><button class="btn soft sm" data-a="addgoal">${ic('plus', 16, 2)} Cel</button></div>`;
+  if (closed) return h;
+  if (!all.length) {
+    const prev = goalsFor(o, addMonths(ym, -1)).filter(g => !g.repeat).length;
+    return h + `<div class="empty soft"><div>Cele są opcjonalne – wszystko, co zrobisz, i tak trafia do dziennika.<br>Możesz zaplanować np. siłownię w pn i czw albo „2 książki w miesiącu”.</div>
+      <div class="row"><button class="btn soft sm" data-a="addgoal">${ic('plus', 18, 2)} Dodaj cel</button>${prev ? `<button class="btn sm" data-a="copyprev">${ic('copy', 18)} Kopiuj z ${MONTHS_GEN[parseD(addMonths(ym, -1) + '-01').getMonth()]} (${prev})</button>` : ''}</div></div>`;
+  }
+  if (V.showSearch && all.length > 5) h += `<label class="search">${ic('search', 20)}<input id="q" type="search" placeholder="Szukaj celu" value="${esc(UI.q)}" data-in="q" autocomplete="off"></label>`;
+  if (V.showChips) {
     const used = {}; all.forEach(g => { used[g.cat] = (used[g.cat] || 0) + 1; });
     const cs = cats(true).filter(c => used[c.id]);
     if (cs.length > 1 || UI.cat) h += `<div class="chips"><button class="chip ${!UI.cat ? 'on' : ''}" data-a="catf" data-v="">Wszystkie <span class="n">${all.length}</span></button>${cs.map(c => `<button class="chip ${UI.cat === c.id ? 'on' : ''}" data-a="catf" data-v="${c.id}">${c.emoji} ${esc(c.name)} <span class="n">${used[c.id]}</span></button>`).join('')}</div>`;
   }
-  if (V.showCal) h += calendarHtml(o);
-
   const gs = all.filter(matches);
-  // sekcja dnia
-  const dayDate = (V.showCal || isCur) && UI.sel.slice(0, 7) === ym ? UI.sel : null;
-  if (dayDate) {
-    const dg = sortGoals(gs.filter(g => scheduledOn(g, dayDate)), ym).sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
-    if (dg.length) {
-      const doneN = dg.filter(g => chkV(g.id + '@' + dayDate)).length;
-      const key = 'day';
-      const title = dayDate === today() ? 'Dziś' : DAYS[parseD(dayDate).getDay()].replace(/^./, c => c.toUpperCase()) + ', ' + dateShort(dayDate);
-      h += secHead(key, `${title} (${doneN}/${dg.length})`);
-      if (!V.collapsed[key]) h += `<div class="list">${dg.map(g => dayCard(g, dayDate)).join('')}</div>`;
-    }
-  }
-  // cele miesiąca
-  const doneSep = V.doneMode === 'section';
   const open = gs.filter(g => !(V.doneMode !== 'inline' && isDone(g, ym)));
   const done = gs.filter(g => isDone(g, ym));
-  if (!all.length) {
-    const prev = goalsFor(o, addMonths(ym, -1)).filter(g => !g.repeat).length;
-    h += `<div class="sec-h"></div><div class="empty"><div class="big">🗓️</div><h3>Pusto w tym miesiącu</h3><div>Dodaj pierwszy cel przyciskiem <b>+</b>${o === 'wspolne' ? ' – ta lista jest wspólna dla obu telefonów.' : '.'}</div>
-      <div class="row"><button class="btn pri sm" data-a="add">${ic('plus', 18, 2)} Dodaj cel</button>${prev ? `<button class="btn soft sm" data-a="copyprev">${ic('copy', 18)} Kopiuj z ${MONTHS_GEN[parseD(addMonths(ym, -1) + '-01').getMonth()]} (${prev})</button>` : ''}</div></div>`;
-  } else {
-    h += secHead('month', `Cele miesiąca (${open.length})`);
-    if (!V.collapsed.month) h += open.length ? groupList(sortGoals(open, ym), ym) : (gs.length ? `<div class="empty"><div class="big">🎉</div><h3>Wszystko odhaczone!</h3><div>${UI.q || UI.cat ? 'W tym filtrze nic nie zostało.' : 'Cały plan na ten miesiąc zrobiony.'}</div></div>` : `<div class="empty">Brak celów pasujących do filtra.</div>`);
-    if (doneSep && done.length) {
-      h += secHead('done', `Zrobione (${done.length})`, '✓');
-      if (!V.collapsed.done) h += `<div class="list">${sortGoals(done, ym).map(g => goalCard(g, ym)).join('')}</div>`;
-    }
+  h += open.length ? groupList(sortGoals(open, ym), ym) : `<div class="empty soft">${gs.length ? '🎉 Wszystkie cele osiągnięte!' : 'Brak celów pasujących do filtra.'}</div>`;
+  if (V.doneMode === 'section' && done.length) {
+    h += `<div class="cat-h">Osiągnięte <span class="n">${done.length}</span></div><div class="list">${sortGoals(done, ym).map(g => goalCard(g, ym)).join('')}</div>`;
   }
   return h;
 }
 
 function secHead(key, title) {
-  return `<div class="sec-h ${V.collapsed[key] ? 'closed' : ''}"><button class="tg" data-a="collapse" data-v="${key}">${esc(title)} ${ic('down', 18, 2)}</button></div>`;
+  return `<div class="sec-h ${isClosed(key) ? 'closed' : ''}"><button class="tg" data-a="collapse" data-v="${key}">${esc(title)} ${ic('down', 18, 2)}</button></div>`;
 }
 
 function groupList(gs, ym) {
@@ -465,7 +614,7 @@ function goalCard(g, ym) {
 }
 
 /* ---------- kalendarz ---------- */
-function calendarHtml(o) {
+function calendarHtml(o, map) {
   const mode = UI.calOpen || V.calMode;
   const sel = UI.sel, ws = +V.weekStart;
   const order = [0, 1, 2, 3, 4, 5, 6].map(i => (i + ws) % 7);
@@ -474,67 +623,77 @@ function calendarHtml(o) {
     const d = parseD(sel); const off = (d.getDay() - ws + 7) % 7; d.setDate(d.getDate() - off);
     for (let i = 0; i < 7; i++) { days.push(ymd(d)); d.setDate(d.getDate() + 1); }
   } else {
-    const first = parseD(UI.month + '-01'); const off = (first.getDay() - ws + 7) % 7; first.setDate(1 - off);
-    const n = Math.ceil((off + dim(UI.month)) / 7) * 7;
+    const ym = sel.slice(0, 7);
+    const first = parseD(ym + '-01'); const off = (first.getDay() - ws + 7) % 7; first.setDate(1 - off);
+    const n = Math.ceil((off + dim(ym)) / 7) * 7;
     for (let i = 0; i < n; i++) { days.push(ymd(first)); first.setDate(first.getDate() + 1); }
   }
   const gsAll = Object.values(D.goals).filter(g => g.owner === o && g.kind === 'days' && !g.del);
   const cell = s => {
-    const sch = gsAll.filter(g => scheduledOn(g, s));
-    const dots = sch.slice(0, 4).map(g => `<i class="${chkV(g.id + '@' + s) ? 'd' : ''}"></i>`).join('');
-    const cls = [s === today() ? 'today' : '', s === sel ? 'sel' : '', mode === 'month' && s.slice(0, 7) !== UI.month ? 'out' : ''].join(' ');
+    const nd = Math.min(4, (map[s] || []).length);
+    const plan = V.showGoals ? gsAll.filter(g => scheduledOn(g, s) && !dayDone(g, s)).length : 0;
+    const dots = '<i class="d"></i>'.repeat(nd) + '<i></i>'.repeat(Math.min(4 - nd, plan));
+    const cls = [s === today() ? 'today' : '', s === sel ? 'sel' : '', mode === 'month' && s.slice(0, 7) !== sel.slice(0, 7) ? 'out' : ''].join(' ');
     return `<button class="cal-day ${cls}" data-a="selday" data-v="${s}"><span class="num">${parseD(s).getDate()}</span><span class="cal-dots">${dots}</span></button>`;
   };
-  const label = mode === 'week' ? monthLabel(sel.slice(0, 7)) : monthLabel(UI.month);
   return `<div class="cal">
-    <div class="cal-h"><button class="t" data-a="calmode">${label} ${ic(mode === 'week' ? 'down' : 'up', 18, 2)}</button>
-      <div class="acts"><button data-a="calstep" data-v="-1" aria-label="Wstecz">${ic('left', 18)}</button><button data-a="seltoday" title="Dziś" style="width:auto;padding:0 10px;border-radius:99px;font-size:.85em">Dziś</button><button data-a="calstep" data-v="1" aria-label="Dalej">${ic('right', 18)}</button></div></div>
+    <div class="cal-h"><button class="t" data-a="calmode">${monthLabel(sel.slice(0, 7))} ${ic(mode === 'week' ? 'down' : 'up', 18, 2)}</button>
+      <div class="acts"><button data-a="calstep" data-v="-1" aria-label="Wstecz">${ic('left', 18)}</button><button data-a="calstep" data-v="1" aria-label="Dalej">${ic('right', 18)}</button></div></div>
     <div class="cal-grid">${order.map(i => `<div class="wd">${DLETTER[i]}</div>`).join('')}${days.map(cell).join('')}</div>
-    <div class="cal-legend"><span><i></i> zaplanowane</span><span><i class="d"></i> zrobione</span></div>
+    <div class="cal-legend"><span><i class="d"></i> zrobione</span>${V.showGoals ? '<span><i></i> w planie</span>' : ''}</div>
   </div>`;
 }
 
-/* ---------- podsumowanie ---------- */
+/* ---------- bilans ---------- */
 function viewStats() {
-  const ym = UI.month;
+  const ym = UI.month, mi = parseD(ym + '-01').getMonth();
   let h = `<div class="topbar"><button data-a="whoami">${avatar(V.me || 'wspolne')}</button><div class="pillbar"><button class="ibtn" data-a="syncnow">${ic('cloud')}${syncDot()}</button><button class="ibtn" data-a="share" title="Udostępnij">${ic('share')}</button><button class="ibtn" data-a="menu">${ic('more')}</button></div></div>`;
-  h += `<div class="hero"><h1>Bilans miesiąca</h1><div class="date">Co udało się zrobić</div></div>`;
+  h += `<div class="hero"><h1>Bilans miesiąca</h1><div class="date">Wszystko, co się udało</div></div>`;
   h += `<div class="monthnav"><div class="m"><button data-a="month" data-v="-1">${ic('left', 20)}</button><span class="lbl">${monthLabel(ym)}</span><button data-a="month" data-v="1">${ic('right', 20)}</button></div></div>`;
   OWNERS.forEach(o => {
-    const s = monthStats(o, ym), p = person(o);
-    h += `<button class="statcard" style="width:100%;text-align:left" data-a="tab" data-v="${o}"><div class="ring">${ringSvg(s.pct, 64, 6, p.color)}<b>${Math.round(s.pct * 100)}%</b></div><div><h4>${esc(p.name)}</h4><p>${s.n ? `${s.done} z ${s.n} ${plural(s.n, 'celu', 'celów', 'celów')} ukończone` : 'Brak celów w tym miesiącu'}</p></div></button>`;
+    const mp = doneMap([o]), md = monthDone(mp, ym), st = streak(mp), p = person(o);
+    const cc = {}; Object.keys(mp).forEach(d => { if (d.slice(0, 7) === ym) mp[d].forEach(i => { cc[i.cat] = (cc[i.cat] || 0) + i.w; }); });
+    const top = Object.entries(cc).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([c, n]) => `${cat(c).emoji}<small>${n}</small>`).join(' ');
+    h += `<button class="statcard" style="width:100%;text-align:left" data-a="tab" data-v="${o}"><div class="bign" style="--pc:${p.color}">${md.n}</div><div style="min-width:0"><h4>${esc(p.name)}</h4><p>${thingWord(md.n)} · ${md.days} ${plural(md.days, 'dzień aktywny', 'dni aktywne', 'dni aktywnych')}${ym === thisMonth() && st > 1 && V.showStreak ? ` · 🔥 ${st}` : ''}</p>${top ? `<p class="topcats">${top}</p>` : ''}</div></button>`;
   });
+  const owners = UI.bf ? [UI.bf] : OWNERS;
+  const map = doneMap(owners);
+  h += `<div class="chips" style="margin-top:14px"><button class="chip ${!UI.bf ? 'on' : ''}" data-a="bf" data-v="">Wszyscy</button>${OWNERS.map(o => `<button class="chip ${UI.bf === o ? 'on' : ''}" data-a="bf" data-v="${o}">${esc(person(o).name)}</button>`).join('')}</div>`;
   // kategorie
   const per = {};
-  OWNERS.forEach(o => goalsFor(o, ym).forEach(g => { const p = progress(g, ym); const x = per[g.cat] = per[g.cat] || { s: 0, n: 0 }; x.s += p.pct; x.n++; }));
-  const ck = Object.keys(per);
+  Object.keys(map).forEach(d => { if (d.slice(0, 7) === ym) map[d].forEach(i => { per[i.cat] = (per[i.cat] || 0) + i.w; }); });
+  const ck = Object.entries(per).sort((a, b) => b[1] - a[1]);
   if (ck.length) {
-    h += `<div class="sec-title">Kategorie</div><div class="rows">${ck.map(id => ({ c: cat(id), x: per[id] })).sort((a, b) => b.x.s / b.x.n - a.x.s / a.x.n).map(({ c, x }) => `<div class="cbar" style="--cc:${c.color}"><span style="font-size:20px">${c.emoji}</span><div><div class="nm">${esc(c.name)}</div><div class="bar"><i style="width:${x.s / x.n * 100}%"></i></div></div><span class="vv">${Math.round(x.s / x.n * 100)}%</span></div>`).join('')}</div>`;
+    const mx = ck[0][1];
+    h += `<div class="sec-title">Kategorie</div><div class="rows">${ck.map(([id, n]) => { const c = cat(id); return `<div class="cbar" style="--cc:${c.color}"><span style="font-size:20px">${c.emoji}</span><div><div class="nm">${esc(c.name)}</div><div class="bar"><i style="width:${n / mx * 100}%"></i></div></div><span class="vv">${n}</span></div>`; }).join('')}</div>`;
   }
   // aktywność
-  const counts = {};
-  Object.values(D.checks).forEach(c => { if (!c.del && c.v > 0 && c.u) { const d = ymd(new Date(c.u)); if (d.slice(0, 7) === ym) counts[d] = (counts[d] || 0) + 1; } });
-  const mx = Math.max(1, ...Object.values(counts));
+  const mx = Math.max(1, ...Object.keys(map).filter(d => d.slice(0, 7) === ym).map(d => weight(map[d])));
   const ws = +V.weekStart, first = parseD(ym + '-01'), off = (first.getDay() - ws + 7) % 7;
   let cells = [0, 1, 2, 3, 4, 5, 6].map(i => `<i class="wd">${DLETTER[(i + ws) % 7]}</i>`).join('');
   for (let i = 0; i < off; i++) cells += '<i class="wd"></i>';
-  for (let i = 1; i <= dim(ym); i++) { const s = ym + '-' + pad(i), n = counts[s] || 0; cells += `<i title="${n}" style="${n ? `background:color-mix(in srgb, var(--accent) ${20 + 70 * n / mx}%, var(--surface));color:${n / mx > .5 ? '#fff' : 'var(--text)'}` : ''}">${i}</i>`; }
-  h += `<div class="sec-title">Aktywność (odhaczenia)</div><div class="rows"><div class="heat">${cells}</div></div>`;
-  // lista zrobionych
-  const doneList = [];
-  OWNERS.forEach(o => goalsFor(o, ym).forEach(g => { const p = progress(g, ym); if (p.done > 0) doneList.push({ g, o, p }); }));
-  h += `<div class="sec-title">Zrobione w tym miesiącu</div>`;
-  h += doneList.length ? `<div class="rows">${doneList.map(({ g, o, p }) => `<div class="catrow" style="--cc:${cat(g.cat).color}" data-a="open" data-g="${g.id}"><span class="e">${cat(g.cat).emoji}</span><span class="n">${esc(g.title)}<small>${esc(person(o).name)}${g.kind !== 'once' ? ` · ${g.kind === 'count' ? p.raw : p.done}/${p.total}` : ''}</small></span>${p.pct >= 1 ? `<span class="pill ok">${ic('check', 14, 3)}</span>` : `<span class="pill off">${Math.round(p.pct * 100)}%</span>`}</div>`).join('')}</div>` : `<div class="empty">Jeszcze nic nie odhaczono.</div>`;
+  for (let i = 1; i <= dim(ym); i++) { const s = ym + '-' + pad(i), n = weight(map[s]); cells += `<i title="${n}" data-a="gotoday2" data-v="${s}" style="cursor:pointer;${n ? `background:color-mix(in srgb, var(--accent) ${20 + 70 * n / mx}%, var(--surface));color:${n / mx > .5 ? '#fff' : 'var(--text)'}` : ''}">${i}</i>`; }
+  h += `<div class="sec-title">Aktywność</div><div class="rows"><div class="heat">${cells}</div></div>`;
+  // dziennik miesiąca
+  const days = Object.keys(map).filter(d => d.slice(0, 7) === ym && map[d].length).sort().reverse();
+  h += `<div class="sec-title">Dziennik – ${MONTHS[mi]}</div>`;
+  h += days.length ? `<div class="rows">${days.map(d => `<div class="dayh"><span>${esc(dateLong(d).replace(/ \d{4}$/, ''))}</span><span>${weight(map[d])}</span></div>${map[d].map(it => { const c = cat(it.cat); return `<div class="catrow" style="--cc:${c.color};cursor:pointer" ${it.k === 'log' ? `data-a="openlog" data-v="${it.id}"` : `data-a="open" data-g="${it.g.id}"`}><span class="e">${c.emoji}</span><span class="n">${esc(it.title)}<small>${esc(person(it.o).name)}${it.k === 'goal' ? ' · cel' + (it.g.kind === 'count' ? ` ×${it.w}` : '') : ''}${it.by && it.o === 'wspolne' ? ' · ' + esc(person(it.by).name) : ''}</small></span></div>`; }).join('')}`).join('')}</div>` : `<div class="empty soft">W tym miesiącu jeszcze nic nie zapisano.</div>`;
+  // cele (opcjonalnie)
+  if (V.showGoals) {
+    const rows = OWNERS.map(o => ({ o, s: monthStats(o, ym) })).filter(x => x.s.n);
+    if (rows.length) h += `<div class="sec-title">Cele <span class="hint" style="font-family:var(--body)">· opcjonalne</span></div><div class="rows">${rows.map(({ o, s }) => `<div class="cbar" style="--cc:${person(o).color}">${avatar(o, 'sm')}<div><div class="nm">${esc(person(o).name)}</div>${V.showPct ? `<div class="bar"><i style="width:${s.pct * 100}%"></i></div>` : ''}</div><span class="vv">${s.done} z ${s.n}${V.showPct ? ` · ${Math.round(s.pct * 100)}%` : ''}</span></div>`).join('')}</div>`;
+  }
   return h;
 }
 
 function summaryText(ym) {
   let t = `✅ Odhaczone – ${monthLabel(ym)}\n`;
   OWNERS.forEach(o => {
-    const gs = goalsFor(o, ym); if (!gs.length) return;
-    const s = monthStats(o, ym);
-    t += `\n${person(o).name} (${Math.round(s.pct * 100)}%)\n`;
-    gs.forEach(g => { const p = progress(g, ym); t += `${p.pct >= 1 ? '✔' : '◻'} ${cat(g.cat).emoji} ${g.title}${g.kind !== 'once' ? ` ${g.kind === 'count' ? p.raw : p.done}/${p.total}` : ''}\n`; });
+    const mp = doneMap([o]), md = monthDone(mp, ym); if (!md.n) return;
+    t += `\n${person(o).name}: ${md.n} ${thingWord(md.n)}, ${md.days} ${plural(md.days, 'aktywny dzień', 'aktywne dni', 'aktywnych dni')}\n`;
+    const f = {};
+    Object.keys(mp).forEach(d => { if (d.slice(0, 7) === ym) mp[d].forEach(i => { const k = i.title.trim(); f[k] = f[k] || { n: 0, cat: i.cat }; f[k].n += i.w; }); });
+    Object.entries(f).sort((a, b) => b[1].n - a[1].n).forEach(([k, x]) => { t += `${cat(x.cat).emoji} ${k}${x.n > 1 ? ' ×' + x.n : ''}\n`; });
   });
   return t;
 }
@@ -615,6 +774,48 @@ function saveGoal() {
   if (F.isNew) toast(`Dodano: <b>${esc(t)}</b>`);
   if (g.owner !== currentTab() && currentTab() !== 'stats') { UI.tab = g.owner; render(); }
   closeSheet();
+}
+
+/* ---------- wpis „zrobione” ---------- */
+let LF = null;
+function tabOwner() { const t = currentTab(); return OWNERS.includes(t) ? t : (V.me || 'wspolne'); }
+function openLogForm(l, preset = {}) {
+  LF = l ? clone(l) : Object.assign({ id: '', owner: tabOwner(), date: UI.sel, title: '', cat: UI.qcat || '', note: '', g: '' }, preset);
+  LF.isNew = !l;
+  openSheet(logFormHtml, { focus: l ? null : '#l-title' });
+}
+function logFormHtml() {
+  const c = cat(LF.cat || 'inne'), ym = (LF.date || today()).slice(0, 7);
+  const rec = recentTitles(LF.owner, LF.cat, [(LF.title || '').toLowerCase()]).slice(0, 6);
+  const gs = V.showGoals ? goalsFor(LF.owner, ym) : [];
+  return `<div class="sh-top"><button class="ibtn" data-a="closesheet">${ic('x')}</button><h2>${LF.isNew ? 'Zrobione!' : 'Wpis'}</h2><button class="btn pri sm" data-a="savelog">Zapisz</button></div>
+  <div class="seg">${OWNERS.map(o => `<button class="${LF.owner === o ? 'on' : ''}" data-a="lf" data-k="owner" data-v="${o}">${esc(person(o).name)}</button>`).join('')}</div>
+  <div class="hcard" style="--cc:${c.color}"><div class="lbl">${c.emoji} ${esc(LF.cat ? c.name : 'kategoria dobierze się sama')} · ${esc(dateShort(LF.date))}</div>
+    <input class="ttl" id="l-title" data-li="title" placeholder="Co się udało?" value="${esc(LF.title)}" maxlength="120" autocomplete="off">
+    ${LF.isNew && rec.length ? `<div class="sugg">${rec.map(r => `<button data-a="lsugg" data-t="${esc(r.title)}" data-c="${r.cat}">+ ${esc(r.title)}</button>`).join('')}</div>` : ''}
+  </div>
+  <div class="rows">
+    <div class="row col"><span class="k">Kategoria</span><div class="catgrid">${cats().map(x => `<button class="chip ${LF.cat === x.id ? 'on' : ''}" style="--cc:${x.color}" data-a="lf" data-k="cat" data-v="${x.id}">${x.emoji} ${esc(x.name)}</button>`).join('')}<button class="chip" data-a="newcat2">${ic('plus', 16, 2)} Nowa</button></div></div>
+    <div class="row"><label for="l-date">Dzień</label><input id="l-date" class="narrow" type="date" data-li="date" value="${esc(LF.date)}" style="max-width:170px"></div>
+    ${gs.length ? `<div class="row col"><span class="k">Zalicz do celu <span class="hint">(opcjonalnie)</span></span><div class="catgrid"><button class="chip ${!LF.g ? 'on' : ''}" data-a="lf" data-k="g" data-v="">nie</button>${gs.map(g => `<button class="chip ${LF.g === g.id ? 'on' : ''}" style="--cc:${cat(g.cat).color}" data-a="lf" data-k="g" data-v="${g.id}">${cat(g.cat).emoji} ${esc(g.title)}</button>`).join('')}</div></div>` : ''}
+    <div class="row col"><label for="l-note">Notatka</label><textarea id="l-note" data-li="note" placeholder="Jak było? Ile? Z kim?">${esc(LF.note || '')}</textarea></div>
+  </div>
+  ${LF.isNew ? '' : `<div class="hint" style="text-align:center;margin:0 0 12px">Dodane ${timeAgo(LF.c || LF.u)}${LF.by ? ' · ' + esc(person(LF.by).name) : ''}</div><button class="btn danger block" data-a="dellog">${ic('trash', 18)} Usuń wpis</button><div style="height:8px"></div>`}
+  <button class="btn pri block" data-a="savelog">${ic('check', 18, 2.4)} Zapisz</button>`;
+}
+function saveLog() {
+  const t = (LF.title || '').trim();
+  if (!t) { toast('Wpisz, co się udało'); const el = $('#l-title'); if (el) el.focus(); return; }
+  if (LF.isNew) {
+    const keep = UI.sel; UI.sel = LF.date || today();
+    addLog(LF.owner, { title: t, cat: LF.cat, note: (LF.note || '').trim(), g: LF.g });
+    UI.sel = keep; render();
+    if (LF.owner !== currentTab() && currentTab() !== 'stats') { UI.tab = LF.owner; render(); }
+  } else {
+    const l = Object.assign({}, D.logs[LF.id], { owner: LF.owner, title: t, cat: LF.cat || guessCat(t), date: LF.date || today(), note: (LF.note || '').trim(), g: LF.g || '' });
+    put('logs', l);
+  }
+  LF = null; closeSheet();
 }
 
 /* ---------- szczegóły celu ---------- */
@@ -708,7 +909,7 @@ function saveCat() {
   const c = { id: CF.id || 'k' + uid(), name: n, emoji: (CF.emoji || '⭐').trim(), color: CF.color, order: CF.order, hidden: !!CF.hidden };
   put('cats', c, true);
   const back = CF.back; CF = null;
-  if (back === 'form' && F) { F.cat = c.id; openSheet(goalFormHtml); } else if (back === 'list') openCatList(); else closeSheet();
+  if (back === 'log' && LF) { LF.cat = c.id; openSheet(logFormHtml); } else if (back === 'form' && F) { F.cat = c.id; openSheet(goalFormHtml); } else if (back === 'list') openCatList(); else closeSheet();
   render();
 }
 function openCatList() { openSheet(catListHtml, { live: true }); }
@@ -727,9 +928,10 @@ function openMenu(btn) {
   const m = document.createElement('div'); m.className = 'menu'; m.id = 'menu';
   const o = currentTab();
   m.innerHTML = `
-    <button data-a="add">${ic('plus', 20)} Dodaj cel</button>
+    <button data-a="addlog">${ic('check', 20)} Dodaj zrobione</button>
+    <button data-a="addgoal">${ic('flag', 20)} Dodaj cel</button>
     ${o !== 'stats' ? `<button data-a="copyprev">${ic('copy', 20)} Kopiuj cele z poprzedniego miesiąca</button>` : ''}
-    <button data-a="gotoday">${ic('cal', 20)} Wróć do bieżącego miesiąca</button>
+    <button data-a="gotoday">${ic('cal', 20)} Wróć do dziś</button>
     <button data-a="togglecal">${ic(V.showCal ? 'eyeoff' : 'eye', 20)} ${V.showCal ? 'Ukryj kalendarz' : 'Pokaż kalendarz'}</button>
     <button data-a="cats">${ic('tag', 20)} Kategorie</button>
     <button data-a="theme">${ic(resolvedTheme() === 'dark' ? 'sparkle' : 'sparkle', 20)} Motyw: ${resolvedTheme() === 'dark' ? 'ciemny → jasny' : 'jasny → ciemny'}</button>
@@ -794,12 +996,22 @@ function viewSettings() {
     ${tog('catTint', 'Karty w kolorze kategorii', 'Delikatne tło karty w kolorze jej kategorii')}
   </div>
 
-  <div class="sec-title">Lista celów</div>
+  <div class="sec-title">Dziennik „zrobione”</div>
   <div class="rows">
-    ${tog('showCal', 'Kalendarz', 'Domyślnie ukryty. Pokazuje tydzień lub miesiąc z kropkami zaplanowanych dni')}
+    <div class="row col"><span class="k">Kategorie w szybkim dodawaniu</span>${seg('quickCats', [[6, '6'], [8, '8'], [12, '12'], [0, 'Wszystkie']], V.quickCats)}</div>
+    ${tog('showRecent', 'Podpowiedzi „ostatnio i często”', 'Dodawanie jednym stuknięciem rzeczy, które często robisz')}
+    ${tog('cheer', 'Słowa zachęty', 'Krótki komentarz pod listą dnia')}
+    ${tog('showStreak', 'Seria dni', '„🔥 5 dni z rzędu”, gdy codziennie coś zapiszesz')}
+  </div>
+
+  <div class="sec-title">Cele <span class="hint" style="font-family:var(--body)">· opcjonalne</span></div>
+  <div class="rows">
+    ${tog('showGoals', 'Pokazuj cele', 'Sekcja „Cele na miesiąc”, plan na dziś i zaliczanie wpisów do celów')}
+    ${tog('showPct', 'Procent realizacji celów', 'Domyślnie wyłączony – mniej presji, więcej radości z tego, co zrobione')}
+    ${tog('showCal', 'Kalendarz', 'Domyślnie ukryty. Zielone kropki = zrobione rzeczy, szare = plany')}
     ${V.showCal ? `<div class="row col"><span class="k">Kalendarz domyślnie jako</span>${seg('calMode', [['week', 'Tydzień'], ['month', 'Miesiąc']], V.calMode)}</div>` : ''}
     <div class="row col"><span class="k">Tydzień zaczyna się w</span>${seg('weekStart', [[1, 'Poniedziałek'], [0, 'Niedzielę']], V.weekStart)}</div>
-    <div class="row col"><span class="k">Zrobione cele</span>${seg('doneMode', [['section', 'Osobna sekcja'], ['inline', 'Zostają na miejscu'], ['hide', 'Ukryj']], V.doneMode)}</div>
+    <div class="row col"><span class="k">Zrobione cele</span>${seg('doneMode', [['section', 'Osobno'], ['inline', 'Zostają na miejscu'], ['hide', 'Ukryj']], V.doneMode)}</div>
     <div class="row col"><span class="k">Sortowanie</span>${seg('sort', [['manual', 'Kolejność'], ['prio', 'Priorytet'], ['cat', 'Kategoria'], ['alpha', 'A–Z']], V.sort)}${seg('sort', [['time', 'Godzina'], ['progress', 'Postęp']], V.sort)}</div>
     ${tog('groupByCat', 'Grupuj według kategorii')}
     ${tog('showSearch', 'Wyszukiwarka')}
@@ -812,7 +1024,7 @@ function viewSettings() {
   <div class="rows">
     ${tog('greet', 'Powitanie na mojej liście', '„Dzień dobry, Marcin” zależnie od pory dnia')}
     ${V.greet ? `<div class="row col"><label for="gt">Własne powitanie <span class="hint">(puste = automatyczne; {imię} wstawia imię)</span></label><input id="gt" type="text" data-di="greetText" value="${esc(V.greetText)}" placeholder="np. Do dzieła, {imię}!"></div>` : ''}
-    ${tog('confetti', 'Konfetti po ukończeniu celu')}
+    ${tog('confetti', 'Konfetti (osiągnięty cel, 5. i 10. rzecz dnia)')}
     ${tog('vibrate', 'Wibracje przy odhaczaniu')}
     ${tog('notify', 'Powiadomienia o zmianach drugiej osoby', 'Krótki komunikat, gdy ktoś odhaczy coś na innym telefonie')}
   </div>
@@ -904,13 +1116,14 @@ function applyRemote(items) {
     if (cur && (cur.u || 0) > (it.u || 0)) return;
     if (cur && cur.u === it.u) return;
     const e = Object.assign({}, it); delete e.t; delete e.r;
-    if (t === 'checks' && !firstSync && e.by && e.by !== V.me && e.v > 0 && (!cur || (cur.v || 0) < e.v)) notes.push(e);
+    if (t === 'checks' && !firstSync && e.by && e.by !== V.me && e.v > 0 && (!cur || (cur.v || 0) < e.v) && D.goals[e.g]) notes.push({ by: e.by, title: D.goals[e.g].title });
+    if (t === 'logs' && !firstSync && !cur && !e.del && e.by && e.by !== V.me) notes.push({ by: e.by, title: e.title });
     D[t][it.id] = e; changed = true;
     const k = t + '/' + it.id; if (D.dirty[k] && D.dirty[k] <= e.u) delete D.dirty[k];
   });
   if (V.notify && notes.length) {
-    const n = notes[notes.length - 1], g = D.goals[n.g];
-    if (g) toast(`${avatar(n.by, 'sm')} <span><b>${esc(person(n.by).name)}</b> odhacza: ${esc(g.title)}${notes.length > 1 ? ` <span style="opacity:.7">(+${notes.length - 1})</span>` : ''}</span>`, 3500);
+    const n = notes[notes.length - 1];
+    toast(`${avatar(n.by, 'sm')} <span><b>${esc(person(n.by).name)}</b> – zrobione: ${esc(n.title)}${notes.length > 1 ? ` <span style="opacity:.7">(+${notes.length - 1})</span>` : ''}</span>`, 3500);
   }
   return changed;
 }
@@ -953,15 +1166,31 @@ function copyText(t, msg) {
 const A = {
   tab: el => { UI.tab = el.dataset.v; V.lastTab = UI.tab; UI.cat = ''; UI.q = ''; saveDev(); render(); window.scrollTo({ top: 0 }); },
   month: el => { UI.month = addMonths(UI.month, +el.dataset.v); UI.sel = UI.month === thisMonth() ? today() : UI.month + '-01'; render(); },
-  gotoday: () => { UI.month = thisMonth(); UI.sel = today(); render(); },
+  gotoday: () => { closeMenu(); UI.month = thisMonth(); UI.sel = today(); render(); },
+  gotoday2: el => { UI.sel = el.dataset.v; UI.month = UI.sel.slice(0, 7); UI.tab = UI.bf || V.me || 'wspolne'; render(); window.scrollTo({ top: 0 }); },
+  dstep: el => { const d = parseD(UI.sel); d.setDate(d.getDate() + +el.dataset.v); UI.sel = ymd(d); UI.month = UI.sel.slice(0, 7); render(); },
+  qadd: () => { const t = (UI.qa || '').trim(); if (!t) { const el = $('#qa'); if (el) el.focus(); toast('Wpisz, co się udało – albo stuknij podpowiedź'); return; } addLog(tabOwner(), { title: t, cat: UI.qcat, g: UI.qlink }); },
+  qcat: el => { UI.qcat = UI.qcat === el.dataset.v ? '' : el.dataset.v; UI.qlink = ''; render(); },
+  qmore: () => { UI.qmore = !UI.qmore; render(); },
+  qlink: el => { UI.qlink = UI.qlink === el.dataset.v ? '' : el.dataset.v; const g = D.goals[UI.qlink]; if (g && !(UI.qa || '').trim()) UI.qa = g.title; render(); },
+  rq: el => addLog(tabOwner(), { title: el.dataset.t, cat: el.dataset.c, g: UI.qlink }),
+  addlog: () => { closeMenu(); openLogForm(null); },
+  addgoal: () => { closeMenu(); openGoalForm(null); },
+  openlog: el => { const l = D.logs[el.dataset.v]; if (l) openLogForm(l); },
+  lf: el => { const k = el.dataset.k; LF[k] = el.dataset.v; if (k === 'owner') LF.g = ''; paintSheet(); },
+  lsugg: el => { LF.title = el.dataset.t; if (!LF.cat) LF.cat = el.dataset.c; paintSheet(); },
+  newcat2: () => openCatForm(null, 'log'),
+  savelog: () => saveLog(),
+  dellog: () => { if (!confirm('Usunąć ten wpis?')) return; put('logs', Object.assign({}, D.logs[LF.id], { del: true })); LF = null; closeSheet(); toast('Usunięto wpis'); },
+  bf: el => { UI.bf = el.dataset.v; render(); },
   catf: el => { UI.cat = UI.cat === el.dataset.v ? '' : el.dataset.v; render(); },
-  collapse: el => { const k = el.dataset.v; V.collapsed[k] = !V.collapsed[k]; saveDev(); render(); },
-  add: () => { closeMenu(); openGoalForm(null); },
+  collapse: el => { const k = el.dataset.v; V.collapsed[k] = !isClosed(k); saveDev(); render(); },
+  add: () => { closeMenu(); openLogForm(null); },
   open: el => openDetail(el.dataset.g),
   tick: el => { const g = D.goals[el.dataset.g]; const k = g.id + '@' + UI.month; setCheck(g, UI.month, chkV(k) ? 0 : 1); },
   tickday: el => { const g = D.goals[el.dataset.g], d = el.dataset.d; setCheck(g, d, chkV(g.id + '@' + d) ? 0 : 1); },
   inc: el => { const g = D.goals[el.dataset.g]; setCheck(g, UI.month, chkV(g.id + '@' + UI.month) + 1); },
-  dec: el => { const g = D.goals[el.dataset.g]; const v = chkV(g.id + '@' + UI.month); if (v > 0) setCheck(g, UI.month, v - 1); },
+  dec: el => { const g = D.goals[el.dataset.g]; const v = chkV(g.id + '@' + UI.month); if (v > 0) setCheck(g, UI.month, v - 1); else if (progress(g, UI.month).raw > 0) toast('To zaliczenie pochodzi z wpisu w dzienniku – usuń wpis albo odłącz go od celu'); },
   selday: el => { UI.sel = el.dataset.v; const m = UI.sel.slice(0, 7); if (m !== UI.month) UI.month = m; render(); },
   seltoday: () => { UI.sel = today(); UI.month = thisMonth(); render(); },
   calmode: () => { UI.calOpen = (UI.calOpen || V.calMode) === 'week' ? 'month' : 'week'; render(); },
@@ -999,7 +1228,7 @@ const A = {
   cats: () => { closeMenu(); openCatList(); },
   addcat: () => openCatForm(null, 'list'),
   editcat: el => openCatForm(D.cats[el.dataset.v], 'list'),
-  catback: () => { const b = CF && CF.back; CF = null; if (b === 'form' && F) openSheet(goalFormHtml); else if (b === 'list') openCatList(); else closeSheet(); },
+  catback: () => { const b = CF && CF.back; CF = null; if (b === 'log' && LF) openSheet(logFormHtml); else if (b === 'form' && F) openSheet(goalFormHtml); else if (b === 'list') openCatList(); else closeSheet(); },
   cemo: el => { CF.emoji = el.dataset.v; paintSheet(); },
   ccol: el => { CF.color = el.dataset.v; paintSheet(); },
   savecat: () => saveCat(),
@@ -1056,12 +1285,16 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => {
   const el = e.target;
   if (el.dataset.in === 'q') { UI.q = el.value; render(); return; }
+  if (el.dataset.in === 'qa') { UI.qa = el.value; return; }
+  if (el.dataset.li && LF) { LF[el.dataset.li] = el.value; return; }
   if (el.dataset.fi && F) { F[el.dataset.fi] = el.value; return; }
   if (el.dataset.ci && CF) { CF[el.dataset.ci] = el.value; if (el.dataset.ci === 'emoji') { paintSheet(); const x = $('[data-ci="emoji"]'); if (x) { x.focus(); x.setSelectionRange(99, 99); } } return; }
   if (el.dataset.di) { V[el.dataset.di] = el.value; saveDev(); if (el.dataset.di === 'accent') applyLook(); return; }
 });
 document.addEventListener('change', e => {
   const el = e.target;
+  if (el.dataset.ch === 'seldate') { if (el.value) { UI.sel = el.value; UI.month = el.value.slice(0, 7); render(); } return; }
+  if (el.dataset.li === 'date' && LF) { paintSheet(); return; }
   if (el.dataset.fc && F) { F[el.dataset.fc] = el.checked; return; }
   if (el.dataset.cc && CF) { CF[el.dataset.cc] = el.checked; return; }
   if (el.dataset.ci === 'color' && CF) { paintSheet(); return; }
@@ -1075,6 +1308,8 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { if ($('#menu')) closeMenu(); else if (SH) closeSheet(); }
+  if (e.key === 'Enter' && e.target.id === 'qa') { e.preventDefault(); A.qadd(); }
+  if (e.key === 'Enter' && e.target.id === 'l-title') { e.preventDefault(); saveLog(); }
   if (e.key === 'Enter' && e.target.id === 'f-title') { e.preventDefault(); saveGoal(); }
   if (e.key === 'Enter' && e.target.id === 'c-name') { e.preventDefault(); saveCat(); }
 });
