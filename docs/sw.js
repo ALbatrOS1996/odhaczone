@@ -1,5 +1,5 @@
 /* Service worker – praca offline. Strona: sieć najpierw, potem pamięć. */
-var VERSION = 'odh-2.0.0';
+var VERSION = 'odh-3.0.0';
 var ASSETS = ['./', './index.html', './style.css', './app.js', './Kod.gs', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {
@@ -29,4 +29,12 @@ self.addEventListener('fetch', function (e) {
       return caches.match(req, { ignoreSearch: true }).then(function (hit) { return hit || caches.match('./index.html'); });
     }));
   }
+});
+
+self.addEventListener('notificationclick', function (e) {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (cs) {
+    for (var i = 0; i < cs.length; i++) if ('focus' in cs[i]) return cs[i].focus();
+    if (self.clients.openWindow) return self.clients.openWindow('./');
+  }));
 });

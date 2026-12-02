@@ -1,10 +1,10 @@
 /* ===== Odhaczone – wspólna lista celów na miesiąc ===== */
 'use strict';
 
-const VERSION = '2.0';
+const VERSION = '3.0';
 const LS_DATA = 'odh-data-v1', LS_DEV = 'odh-device-v1';
 const OWNERS = ['justyna', 'marcin', 'wspolne'];
-const TYPES = ['cats', 'goals', 'checks', 'cfg', 'logs'];
+const TYPES = ['cats', 'goals', 'checks', 'cfg', 'logs', 'meals', 'shop', 'msgs'];
 const MONTHS = ['styczeń', 'luty', 'marzec', 'kwiecień', 'maj', 'czerwiec', 'lipiec', 'sierpień', 'wrzesień', 'październik', 'listopad', 'grudzień'];
 const MONTHS_GEN = ['stycznia', 'lutego', 'marca', 'kwietnia', 'maja', 'czerwca', 'lipca', 'sierpnia', 'września', 'października', 'listopada', 'grudnia'];
 const DAYS = ['niedziela', 'poniedziałek', 'wtorek', 'środa', 'czwartek', 'piątek', 'sobota'];
@@ -61,6 +61,7 @@ const DEF_DEV = {
   greet: true, greetText: '',
   confetti: true, vibrate: true, notify: true,
   syncUrl: '', syncKey: '', syncEvery: 15,
+  showMeals: true, showShop: true, statsInNav: false, shopGroup: true, msgSeen: 0, ntfyServer: '',
   showGoals: true, showPct: false, quickCats: 8, showRecent: true, cheer: true, showStreak: true,
   collapsed: {}
 };
@@ -97,6 +98,9 @@ const IC = {
   up: '<path d="m6 15 6-6 6 6"/>',
   eye: '<path d="M2.5 12S6 5 12 5s9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7Z"/><circle cx="12" cy="12" r="3"/>',
   eyeoff: '<path d="M3 3l18 18M10.6 5.1A9.7 9.7 0 0 1 12 5c6 0 9.5 7 9.5 7a16 16 0 0 1-3 3.9M6.6 6.6A16 16 0 0 0 2.5 12S6 19 12 19a9 9 0 0 0 4.4-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
+  meal: '<path d="M4 3v7a3 3 0 0 0 6 0V3M7 3v18M17 21V3c-2.2 0-3.5 2.5-3.5 6.5S15 13 17 13"/>',
+  cart: '<circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M2.5 3.5h2.7l2.4 12h11.2l2-8.5H6.2"/>',
   sparkle: '<path d="M12 3c.6 4.6 2.4 6.4 7 7-4.6.6-6.4 2.4-7 7-.6-4.6-2.4-6.4-7-7 4.6-.6 6.4-2.4 7-7Z"/>'
 };
 const ic = (n, s = 22, w = 1.8) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${IC[n] || ''}</svg>`;
@@ -127,7 +131,7 @@ const timeAgo = ms => {
 };
 
 /* ---------- stan ---------- */
-let D = load(LS_DATA, null) || { cats: {}, goals: {}, checks: {}, cfg: {}, logs: {}, rev: 0, dirty: {} };
+let D = load(LS_DATA, null) || { cats: {}, goals: {}, checks: {}, cfg: {}, logs: {}, meals: {}, shop: {}, msgs: {}, rev: 0, dirty: {} };
 TYPES.forEach(t => { D[t] = D[t] || {}; });
 D.dirty = D.dirty || {}; D.rev = D.rev || 0;
 let V = Object.assign(clone(DEF_DEV), load(LS_DEV, {}));
@@ -148,6 +152,7 @@ const UI = {
   q: '',
   cat: '',
   calOpen: null,
+  msel: today(), mmode: 'day', ma: {}, slist: '', sq: '', msgtxt: '',
   qa: '', qcat: '', qlink: '', qmore: false, justAdded: '', bf: '',
   sync: { st: 'off', msg: '', at: 0 }
 };
@@ -238,7 +243,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if
 /* ---------- powiadomienia, efekty ---------- */
 function toast(msg, ms = 2600) {
   const root = $('#toast-root'); const el = document.createElement('div');
-  el.className = 'toast'; el.innerHTML = msg; root.appendChild(el);
+  el.className = 'toast'; el.innerHTML = msg.includes('class="avatar') ? msg : '<span>' + msg + '</span>'; root.appendChild(el);
   while (root.children.length > 3) root.firstChild.remove();
   setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 260); }, ms);
 }
@@ -274,7 +279,8 @@ function setCheck(g, key, v) {
    ====================================================================== */
 function currentTab() {
   if (UI.tab) return UI.tab;
-  let t = V.startTab === 'last' ? V.lastTab : V.startTab === 'wspolne' ? 'wspolne' : V.me;
+  let t = V.startTab === 'last' ? V.lastTab : V.startTab === 'wspolne' ? 'wspolne' : V.startTab === 'meals' ? 'meals' : V.startTab === 'shop' ? 'shop' : V.me;
+  if ((t === 'meals' && V.showMeals) || (t === 'shop' && V.showShop) || (t === 'stats' && V.showStats)) return t;
   return OWNERS.includes(t) ? t : (V.me || 'wspolne');
 }
 
@@ -285,6 +291,8 @@ function render() {
   let html;
   if (UI.route === 'settings') html = viewSettings();
   else if (tab === 'stats') html = viewStats();
+  else if (tab === 'meals') html = viewMeals();
+  else if (tab === 'shop') html = viewShop();
   else html = viewList(tab);
   app.innerHTML = html + (UI.route === 'main' ? navHtml(tab) : '');
   if (fid) { const el = document.getElementById(fid); if (el) { el.focus(); try { el.setSelectionRange(sel, sel); } catch (e) { } } }
@@ -297,8 +305,11 @@ function navHtml(tab) {
       : `<span class="nav-ic p" style="--pc:${p.color}">${p.emoji ? esc(p.emoji) : esc(initials(p))}</span>`;
     return `<button class="${tab === o ? 'on' : ''}" data-a="tab" data-v="${o}">${icn}<span>${esc(p.name)}</span></button>`;
   });
-  if (V.showStats) items.push(`<button class="${tab === 'stats' ? 'on' : ''}" data-a="tab" data-v="stats"><span class="nav-ic">${ic('chart', 20)}</span><span>Bilans</span></button>`);
-  return `<nav class="nav">${items.join('')}</nav>` + (tab !== 'stats' ? `<button class="fab" data-a="addlog" aria-label="Dodaj zrobione">${ic('plus', 28, 2)}</button>` : '');
+  if (V.showMeals) items.push(`<button class="${tab === 'meals' ? 'on' : ''}" data-a="tab" data-v="meals"><span class="nav-ic">${ic('meal', 21)}</span><span>Jadłospis</span></button>`);
+  if (V.showShop) { const n = Object.values(D.shop).filter(x => !x.del && !x.done).length; items.push(`<button class="${tab === 'shop' ? 'on' : ''}" data-a="tab" data-v="shop"><span class="nav-ic">${ic('cart', 21)}${n ? `<em class="badge">${n > 99 ? '99' : n}</em>` : ''}</span><span>Zakupy</span></button>`); }
+  if (V.showStats && (V.statsInNav || !(V.showMeals && V.showShop))) items.push(`<button class="${tab === 'stats' ? 'on' : ''}" data-a="tab" data-v="stats"><span class="nav-ic">${ic('chart', 20)}</span><span>Bilans</span></button>`);
+  const fab = OWNERS.includes(tab) ? `<button class="fab" data-a="addlog" aria-label="Dodaj zrobione">${ic('plus', 28, 2)}</button>` : tab === 'meals' ? `<button class="fab" data-a="maddsheet" aria-label="Dodaj posiłek">${ic('plus', 28, 2)}</button>` : '';
+  return `<nav class="nav ${items.length > 5 ? 'n6' : ''}">${items.join('')}</nav>` + fab;
 }
 
 function syncDot() {
@@ -311,7 +322,8 @@ function topbar(o) {
     <button data-a="whoami" aria-label="Kim jesteś">${avatar(V.me || o)}</button>
     <div class="pillbar">
       <button class="ibtn" data-a="syncnow" title="Synchronizacja">${ic('cloud')}${syncDot()}</button>
-      <button class="ibtn ${V.showCal ? 'on' : ''}" data-a="togglecal" title="Kalendarz">${ic('cal')}</button>
+      <button class="ibtn" data-a="msgs" title="Wiadomości">${ic('bell')}${unread() ? '<span class="dot err"></span>' : ''}</button>
+      ${OWNERS.includes(currentTab()) ? `<button class="ibtn ${V.showCal ? 'on' : ''}" data-a="togglecal" title="Kalendarz">${ic('cal')}</button>` : ''}
       <button class="ibtn" data-a="menu" title="Więcej">${ic('more')}</button>
     </div>
   </div>`;
@@ -699,6 +711,269 @@ function summaryText(ym) {
 }
 
 /* ======================================================================
+   JADŁOSPIS
+   ====================================================================== */
+const DEF_SLOTS = [
+  { id: 'sniadanie', name: 'Śniadanie', emoji: '🍳' },
+  { id: 'obiad', name: 'Obiad', emoji: '🍲' },
+  { id: 'kolacja', name: 'Kolacja', emoji: '🥗' },
+  { id: 'przekaska', name: 'Przekąska', emoji: '🍎' }
+];
+const slots = () => ((D.cfg.mealcfg && D.cfg.mealcfg.slots) || DEF_SLOTS).filter(s => !s.del);
+const slotOf = id => slots().find(s => s.id === id) || { id, name: id, emoji: '🍽️' };
+const mealsOn = d => Object.values(D.meals).filter(m => !m.del && m.date === d).sort((a, b) => (a.c || 0) - (b.c || 0));
+function weekOf(d) { const x = parseD(d), off = (x.getDay() - +V.weekStart + 7) % 7; x.setDate(x.getDate() - off); const out = []; for (let i = 0; i < 7; i++) { out.push(ymd(x)); x.setDate(x.getDate() + 1); } return out; }
+const addDays = (d, n) => { const x = parseD(d); x.setDate(x.getDate() + n); return ymd(x); };
+function mealHistory(exclude) {
+  const f = {};
+  Object.values(D.meals).forEach(m => { if (m.del) return; const k = m.title.trim().toLowerCase(); const x = f[k] = f[k] || { title: m.title.trim(), n: 0, t: 0, m }; x.n++; if ((m.u || 0) > x.t) { x.t = m.u || 0; x.m = m; } });
+  return Object.values(f).filter(x => !(exclude || []).includes(x.title.toLowerCase())).sort((a, b) => b.n - a.n || b.t - a.t);
+}
+function dayHead(d) { return d === today() ? 'Dziś' : d === addDays(today(), 1) ? 'Jutro' : d === addDays(today(), -1) ? 'Wczoraj' : DAYS[parseD(d).getDay()].replace(/^./, c => c.toUpperCase()); }
+
+function viewMeals() {
+  const sel = UI.msel, week = weekOf(sel), td = today();
+  let h = topbar(V.me || 'wspolne');
+  h += `<div class="hero"><h1>Jadłospis</h1><div class="date">Plan posiłków – ${esc(weekLabel(week))}</div></div>`;
+  h += `<div class="wstrip"><button class="wnav" data-a="mweek" data-v="-7" aria-label="Poprzedni tydzień">${ic('left', 18)}</button>${week.map(d => {
+    const ms = mealsOn(d), dn = ms.filter(m => m.done).length;
+    return `<button class="wday ${d === sel ? 'sel' : ''} ${d === td ? 'today' : ''}" data-a="mday" data-v="${d}"><small>${DSHORT[parseD(d).getDay()]}</small><b>${parseD(d).getDate()}</b><span class="cal-dots">${'<i class="d"></i>'.repeat(Math.min(3, dn))}${'<i></i>'.repeat(Math.min(3 - Math.min(3, dn), ms.length - dn))}</span></button>`;
+  }).join('')}<button class="wnav" data-a="mweek" data-v="7" aria-label="Następny tydzień">${ic('right', 18)}</button></div>`;
+  h += `<div class="seg" style="margin-bottom:14px"><button class="${UI.mmode === 'day' ? 'on' : ''}" data-a="mmode" data-v="day">Dzień</button><button class="${UI.mmode === 'week' ? 'on' : ''}" data-a="mmode" data-v="week">Cały tydzień</button></div>`;
+  if (UI.mmode === 'week') {
+    h += `<div class="list">${week.map(d => {
+      const ms = mealsOn(d);
+      return `<div class="card wk ${d === td ? 'tint' : ''}" style="--cc:var(--accent)"><div class="body" data-a="mday2" data-v="${d}"><div class="title">${dayHead(d)} <span class="hint">${esc(dateShort(d))}</span></div>
+        ${ms.length ? `<div class="wk-meals">${slots().map(s => { const xs = ms.filter(m => m.slot === s.id); return xs.length ? `<div><span>${s.emoji}</span> ${xs.map(m => `<span class="${m.done ? 'strike' : ''}">${esc(m.title)}</span>`).join(', ')}</div>` : ''; }).join('')}${ms.filter(m => !slots().some(s => s.id === m.slot)).map(m => `<div><span>🍽️</span> ${esc(m.title)}</div>`).join('')}</div>` : `<div class="hint">Nic nie zaplanowano – stuknij, by dodać</div>`}</div></div>`;
+    }).join('')}</div>`;
+  } else {
+    const ms = mealsOn(sel);
+    h += `<div class="sec-h"><span>${dayHead(sel)}, ${esc(dateShort(sel))}</span><span class="sp"></span>${ms.length ? `<span class="sub">${ms.filter(m => m.done).length}/${ms.length} ✓</span>` : ''}</div>`;
+    slots().forEach(s => {
+      const xs = ms.filter(m => m.slot === s.id);
+      h += `<div class="slot"><div class="slot-h">${s.emoji} ${esc(s.name)}</div>${xs.map(mealCard).join('')}
+        <div class="slot-add"><input id="ma-${s.id}" data-in="ma" data-slot="${s.id}" value="${esc((UI.ma || {})[s.id] || '')}" placeholder="+ dodaj do: ${esc(s.name.toLowerCase())}" maxlength="100" autocomplete="off" enterkeyhint="done">${(UI.ma || {})[s.id] ? `<button class="qc-btn sm" data-a="madd" data-v="${s.id}">${ic('plus', 18, 2.4)}</button>` : ''}</div></div>`;
+    });
+    const orphan = ms.filter(m => !slots().some(s => s.id === m.slot));
+    if (orphan.length) h += `<div class="slot"><div class="slot-h">🍽️ Inne</div>${orphan.map(mealCard).join('')}</div>`;
+    const fav = mealHistory(ms.map(m => m.title.toLowerCase())).slice(0, 10);
+    if (fav.length) h += `<div class="qc-sub" style="margin-top:18px">Często jemy · stuknij, by zaplanować</div><div class="qc-recent">${fav.map(f => `<button class="rchip" data-a="mfav" data-t="${esc(f.title)}">${esc(f.title)}</button>`).join('')}</div>`;
+  }
+  h += `<div class="tools"><button class="btn sm" data-a="mcopyweek">${ic('copy', 16)} Kopiuj poprzedni tydzień</button><button class="btn sm" data-a="mtoshop">🛒 Składniki tygodnia → zakupy</button>${UI.mmode === 'day' && mealsOn(sel).length ? `<button class="btn sm" data-a="mclearday">${ic('trash', 16)} Wyczyść dzień</button>` : ''}</div>`;
+  return h;
+}
+function weekLabel(week) { const a = parseD(week[0]), b = parseD(week[6]); return a.getMonth() === b.getMonth() ? `${a.getDate()}–${b.getDate()} ${MONTHS_GEN[b.getMonth()]}` : `${a.getDate()} ${MONTHS_GEN[a.getMonth()]} – ${b.getDate()} ${MONTHS_GEN[b.getMonth()]}`; }
+function mealCard(m) {
+  const n = (m.ingr || '').split('\n').filter(x => x.trim()).length;
+  return `<div class="card meal ${m.done ? 'done' : ''}" style="--cc:var(--accent)">
+    <button class="chk ${m.done ? 'on' : ''}" data-a="mtick" data-v="${m.id}" aria-label="Odhacz">${ic('check', 16, 3)}</button>
+    <div class="body" data-a="mopen" data-v="${m.id}"><div class="title">${esc(m.title)}</div>${n || m.note ? `<div class="meta">${n ? `<span class="tag">🧺 ${n} ${plural(n, 'składnik', 'składniki', 'składników')}</span>` : ''}${m.note ? `<span class="tag">${ic('note', 14)} przepis</span>` : ''}</div>` : ''}</div>
+    ${m.done && m.by ? avatar(m.by, 'sm') : ''}</div>`;
+}
+function addMeal(slot, title, extra = {}) {
+  title = (title || '').trim(); if (!title) return;
+  const prev = mealHistory().find(x => x.title.toLowerCase() === title.toLowerCase());
+  const m = Object.assign({ id: uid(), date: UI.msel, slot, title, note: prev ? prev.m.note || '' : '', ingr: prev ? prev.m.ingr || '' : '', done: false, by: '', addedBy: V.me, c: Date.now() }, extra);
+  put('meals', m, true); buzz(12); render();
+}
+
+let MF = null;
+function openMealForm(m, preset = {}) {
+  MF = m ? clone(m) : Object.assign({ id: '', date: UI.msel, slot: slots()[0].id, title: '', note: '', ingr: '', done: false }, preset);
+  MF.isNew = !m;
+  openSheet(mealFormHtml, { focus: m || MF.title ? null : '#mf-title' });
+}
+function mealFormHtml() {
+  const fav = MF.isNew ? mealHistory([(MF.title || '').toLowerCase()]).slice(0, 8) : [];
+  return `<div class="sh-top"><button class="ibtn" data-a="closesheet">${ic('x')}</button><h2>${MF.isNew ? 'Nowy posiłek' : 'Posiłek'}</h2><button class="btn pri sm" data-a="msave">Zapisz</button></div>
+  <div class="seg">${slots().map(s => `<button class="${MF.slot === s.id ? 'on' : ''}" data-a="mf" data-k="slot" data-v="${s.id}">${s.emoji} ${esc(s.name)}</button>`).join('')}</div>
+  <div class="hcard"><div class="lbl">${esc(dayHead(MF.date))}, ${esc(dateShort(MF.date))}</div><input class="ttl" id="mf-title" data-mi="title" value="${esc(MF.title)}" placeholder="Co jemy?" maxlength="100" autocomplete="off">
+    ${fav.length ? `<div class="sugg">${fav.map(f => `<button data-a="mfsugg" data-t="${esc(f.title)}">+ ${esc(f.title)}</button>`).join('')}</div>` : ''}</div>
+  <div class="rows">
+    <div class="row"><label for="mf-date">Dzień</label><input id="mf-date" class="narrow" type="date" data-mi="date" value="${esc(MF.date)}" style="max-width:170px"></div>
+    <div class="row"><div><label>Zrobione / zjedzone</label></div><label class="toggle"><input type="checkbox" data-mc="done" ${MF.done ? 'checked' : ''}><span></span></label></div>
+    <div class="row col"><label for="mf-ingr">Składniki <span class="hint">(jeden w linii)</span></label><textarea id="mf-ingr" data-mi="ingr" placeholder="makaron&#10;pomidory&#10;parmezan">${esc(MF.ingr || '')}</textarea>
+      <button class="btn soft sm" data-a="mfshop">🛒 Dodaj składniki do zakupów</button></div>
+    <div class="row col"><label for="mf-note">Przepis, link, uwagi</label><textarea id="mf-note" data-mi="note" placeholder="https://… albo krótki przepis">${esc(MF.note || '')}</textarea>${MF.note && /https?:/.test(MF.note) ? `<div class="hint">${linkify(esc(MF.note))}</div>` : ''}</div>
+  </div>
+  ${MF.isNew ? '' : `<button class="btn danger block" data-a="mdel">${ic('trash', 18)} Usuń</button><div style="height:8px"></div>`}
+  <button class="btn pri block" data-a="msave">${ic('check', 18, 2.4)} Zapisz</button>`;
+}
+function saveMeal() {
+  const t = (MF.title || '').trim(); if (!t) { toast('Wpisz nazwę posiłku'); return; }
+  const base = MF.isNew ? { id: uid(), c: Date.now(), addedBy: V.me } : D.meals[MF.id];
+  const m = Object.assign({}, base, { date: MF.date || UI.msel, slot: MF.slot, title: t, note: (MF.note || '').trim(), ingr: (MF.ingr || '').trim(), done: !!MF.done, by: MF.done ? (base.by || V.me) : '' });
+  put('meals', m); MF = null; closeSheet();
+}
+function ingrToShop(lines, src) {
+  const have = shopItems(UI.slist).filter(s => !s.done).map(s => s.title.toLowerCase());
+  let n = 0;
+  lines.map(x => x.trim()).filter(Boolean).forEach((line, i) => {
+    const p = parseQty(line);
+    if (have.includes(p.title.toLowerCase())) return;
+    have.push(p.title.toLowerCase());
+    put('shop', { id: uid(), list: UI.slist || shopLists()[0].id, title: p.title, qty: p.qty, grp: guessGrp(p.title), note: src || '', done: false, addedBy: V.me, c: Date.now() + i }, true);
+    n++;
+  });
+  render();
+  toast(n ? `Dodano do zakupów: ${n} ${plural(n, 'produkt', 'produkty', 'produktów')}` : 'Te produkty już są na liście');
+}
+
+/* ======================================================================
+   ZAKUPY
+   ====================================================================== */
+const GROUPS = [
+  ['warzywa', 'Warzywa i owoce', '🥦', ['pomidor', 'ogór', 'sałat', 'marchew', 'cebul', 'czosn', 'ziemniak', 'papryk', 'jabł', 'banan', 'cytryn', 'pomarań', 'owoc', 'warzyw', 'brokuł', 'kapust', 'pietruszk', 'koperek', 'szczypior', 'awokad', 'grusz', 'winogr', 'trusk', 'malin', 'borówk', 'cukini', 'bakłażan', 'por ', 'seler', 'pieczark', 'grzyb', 'rzodkiew', 'buraki', 'szpinak', 'rukol', 'kiwi', 'mandaryn', 'limonk', 'imbir', 'bazyli']],
+  ['pieczywo', 'Pieczywo', '🍞', ['chleb', 'bułk', 'bagiet', 'rogal', 'tortill', 'pieczyw', 'chałk', 'grahamk', 'drożdżów']],
+  ['nabial', 'Nabiał i jajka', '🧀', ['mleko', 'ser', 'jogurt', 'kefir', 'śmietan', 'masło', 'jaj', 'twaróg', 'twarog', 'maślank', 'mozzarell', 'parmezan', 'feta', 'serek', 'skyr']],
+  ['mieso', 'Mięso i ryby', '🍗', ['kurczak', 'mięso', 'mielon', 'wołow', 'wieprz', 'szynk', 'kiełbas', 'boczek', 'ryb', 'łosoś', 'tuńczyk', 'dorsz', 'indyk', 'parówk', 'pierś', 'udk', 'schab', 'krewetk', 'salami']],
+  ['suche', 'Produkty suche', '🍝', ['makaron', 'ryż', 'kasz', 'mąk', 'cukier', 'płatki', 'owsian', 'fasol', 'ciecierzyc', 'soczewic', 'konserw', 'pomidory w puszce', 'passat', 'kawa', 'herbat', 'kakao', 'musli', 'orzech', 'olej', 'oliw', 'ocet', 'bułka tarta', 'drożdże']],
+  ['mrozone', 'Mrożonki', '🧊', ['mrożon', 'lody', 'pierogi', 'frytki', 'pizza']],
+  ['napoje', 'Napoje', '🧃', ['woda', 'sok', 'piwo', 'wino', 'napój', 'cola', 'lemoniad', 'napoje']],
+  ['slodycze', 'Słodycze i przekąski', '🍫', ['czekolad', 'ciastk', 'chips', 'baton', 'cukierk', 'żelk', 'paluszk', 'wafel', 'krakers']],
+  ['przyprawy', 'Przyprawy i sosy', '🧂', ['sól', 'pieprz', 'przypraw', 'ketchup', 'majonez', 'musztard', 'sos', 'oregano', 'curry', 'papryka słodka', 'cynamon', 'bulion', 'kostk']],
+  ['chemia', 'Chemia i dom', '🧴', ['papier', 'ręczni', 'płyn', 'proszek', 'kapsułk', 'worki', 'gąbk', 'domestos', 'zmywark', 'folia', 'baterie', 'żarów', 'środek', 'chusteczk']],
+  ['higiena', 'Higiena', '🪥', ['szampon', 'mydło', 'pasta', 'szczoteczk', 'dezodorant', 'krem', 'żel pod', 'płatki kosmet', 'patyczki', 'podpaski', 'tampony', 'maszynk', 'nić']],
+  ['inne', 'Inne', '🛒', []]
+];
+const grp = id => GROUPS.find(g => g[0] === id) || GROUPS[GROUPS.length - 1];
+const shopLists = () => ((D.cfg.shopcfg && D.cfg.shopcfg.lists) || [{ id: 'main', name: 'Zakupy', emoji: '🛒' }]).filter(l => !l.del);
+const shopItems = list => Object.values(D.shop).filter(s => !s.del && (s.list || 'main') === list);
+function guessGrp(title) {
+  const t = ' ' + title.toLowerCase() + ' ';
+  const prev = Object.values(D.shop).filter(s => s.title.toLowerCase() === title.toLowerCase()).sort((a, b) => (b.u || 0) - (a.u || 0))[0];
+  if (prev && prev.grp) return prev.grp;
+  for (const g of GROUPS) if (g[3].some(k => t.includes(k))) return g[0];
+  return 'inne';
+}
+function parseQty(s) {
+  s = s.trim();
+  let m = s.match(/^(\d+([.,]\d+)?\s*(szt|kg|dag|g|l|ml|op|opak|paczk[ia]?|puszk[ia]?|butelk[ia]?)?\.?)\s+(.+)$/i);
+  if (m) return { qty: m[1].trim(), title: m[4].trim() };
+  m = s.match(/^(.+?)\s+(x\s*\d+|×\s*\d+|\d+([.,]\d+)?\s*(szt|kg|dag|g|l|ml|op|opak|paczk[ia]?|puszk[ia]?|butelk[ia]?)\.?)$/i);
+  if (m) return { qty: m[2].replace(/^[x×]\s*/i, '×').trim(), title: m[1].trim() };
+  return { qty: '', title: s };
+}
+function addShop(text) {
+  const p = parseQty(text || ''); if (!p.title) return;
+  const list = UI.slist || shopLists()[0].id;
+  const dup = shopItems(list).find(s => !s.done && s.title.toLowerCase() === p.title.toLowerCase());
+  if (dup) { toast(`„${esc(p.title)}” już jest na liście`); return; }
+  put('shop', { id: uid(), list, title: p.title, qty: p.qty, grp: guessGrp(p.title), note: '', done: false, addedBy: V.me, c: Date.now() }, true);
+  UI.sq = ''; buzz(10); render();
+}
+function shopFreq(list, exclude) {
+  const f = {};
+  Object.values(D.shop).forEach(s => { if ((s.list || 'main') !== list) return; const k = s.title.toLowerCase(); f[k] = f[k] || { title: s.title, n: 0, t: 0 }; f[k].n++; f[k].t = Math.max(f[k].t, s.c || 0); });
+  return Object.values(f).filter(x => !exclude.includes(x.title.toLowerCase())).sort((a, b) => b.n - a.n || b.t - a.t);
+}
+
+function viewShop() {
+  if (!shopLists().some(l => l.id === UI.slist)) UI.slist = shopLists()[0].id;
+  const list = UI.slist, items = shopItems(list);
+  const todo = items.filter(s => !s.done), got = items.filter(s => s.done).sort((a, b) => (b.u || 0) - (a.u || 0));
+  let h = topbar(V.me || 'wspolne');
+  h += `<div class="hero"><h1>Zakupy</h1><div class="date">${todo.length ? `${todo.length} ${plural(todo.length, 'rzecz', 'rzeczy', 'rzeczy')} do kupienia` : 'Lista jest pusta'}</div></div>`;
+  const ls = shopLists();
+  h += `<div class="chips">${ls.map(l => { const n = shopItems(l.id).filter(s => !s.done).length; return `<button class="chip ${l.id === list ? 'on' : ''}" data-a="slist" data-v="${l.id}">${esc(l.emoji || '🛒')} ${esc(l.name)}${n ? ` <span class="n">${n}</span>` : ''}</button>`; }).join('')}<button class="chip" data-a="slistadd">${ic('plus', 16, 2)} Lista</button></div>`;
+  h += `<div class="quick-card"><div class="qc-in"><input id="sq" data-in="sq" value="${esc(UI.sq)}" placeholder="Dodaj, np. mleko 2 l, 6 jajek" maxlength="80" autocomplete="off" enterkeyhint="done"><button class="qc-btn" data-a="sadd" aria-label="Dodaj">${ic('plus', 22, 2.4)}</button></div>`;
+  const fr = shopFreq(list, todo.map(s => s.title.toLowerCase())).slice(0, 12);
+  h += fr.length ? `<div class="qc-sub">Często kupujemy · stuknij, by dodać</div><div class="qc-recent">${fr.map(f => `<button class="rchip" data-a="sfreq" data-t="${esc(f.title)}">${grp(guessGrp(f.title))[2]} ${esc(f.title)}</button>`).join('')}</div>` : `<div class="hint" style="margin:10px 2px 0">Dział sklepu dobiera się sam. Ilość możesz wpisać przed albo po nazwie.</div>`;
+  h += `</div>`;
+  if (!todo.length && !got.length) h += `<div class="empty soft" style="margin-top:14px"><div class="big">🧺</div><div>Dopisz pierwszy produkt. Lista jest wspólna – widzicie ją oboje.</div></div>`;
+  if (todo.length) {
+    if (V.shopGroup) {
+      GROUPS.forEach(g => { const xs = todo.filter(s => (s.grp || 'inne') === g[0]).sort((a, b) => (a.c || 0) - (b.c || 0)); if (xs.length) h += `<div class="cat-h">${g[2]} ${esc(g[1])} <span class="n">${xs.length}</span></div><div class="rows">${xs.map(shopRow).join('')}</div>`; });
+    } else h += `<div class="rows" style="margin-top:14px">${todo.sort((a, b) => (a.c || 0) - (b.c || 0)).map(shopRow).join('')}</div>`;
+  }
+  if (got.length) {
+    h += `<div class="sec-h ${isClosed('cart') ? 'closed' : ''}"><button class="tg" data-a="collapse" data-v="cart">W koszyku (${got.length}) ${ic('down', 18, 2)}</button><span class="sp"></span><button class="btn sm" data-a="sclear">${ic('trash', 16)} Wyczyść</button></div>`;
+    if (!isClosed('cart')) h += `<div class="rows">${got.map(shopRow).join('')}</div>`;
+  }
+  h += `<div class="tools"><button class="btn sm" data-a="sshare">${ic('share', 16)} Wyślij listę</button>${hasPush(otherPerson()) ? `<button class="btn sm" data-a="msgquick" data-t="🛒 Jestem w sklepie – coś jeszcze kupić?">🛒 „Jestem w sklepie”</button>` : ''}</div>`;
+  return h;
+}
+function shopRow(s) {
+  return `<div class="srow ${s.done ? 'done' : ''}"><button class="chk ${s.done ? 'on' : ''}" style="--cc:var(--ok)" data-a="stick" data-v="${s.id}" aria-label="Kupione">${ic('check', 16, 3)}</button>
+    <div class="body" data-a="sopen" data-v="${s.id}"><span class="t">${esc(s.title)}</span>${s.note ? `<small>${esc(s.note)}</small>` : ''}</div>
+    ${s.qty ? `<span class="qty">${esc(s.qty)}</span>` : ''}${s.done && s.doneBy ? avatar(s.doneBy, 'sm') : s.addedBy && s.addedBy !== V.me ? avatar(s.addedBy, 'sm') : ''}</div>`;
+}
+let SF = null;
+function openShopForm(s) { SF = clone(s); openSheet(shopFormHtml, {}); }
+function shopFormHtml() {
+  return `<div class="sh-top"><button class="ibtn" data-a="closesheet">${ic('x')}</button><h2>Produkt</h2><button class="btn pri sm" data-a="ssave">Zapisz</button></div>
+  <div class="hcard"><div class="lbl">${grp(SF.grp)[2]} ${esc(grp(SF.grp)[1])}</div><input class="ttl" id="sf-title" data-si="title" value="${esc(SF.title)}" maxlength="80"></div>
+  <div class="rows">
+    <div class="row"><label for="sf-qty">Ilość</label><input id="sf-qty" class="narrow" type="text" data-si="qty" value="${esc(SF.qty || '')}" placeholder="np. 2 l"></div>
+    <div class="row col"><span class="k">Dział</span><div class="catgrid">${GROUPS.map(g => `<button class="chip ${SF.grp === g[0] ? 'on' : ''}" data-a="sf" data-k="grp" data-v="${g[0]}">${g[2]} ${esc(g[1])}</button>`).join('')}</div></div>
+    ${shopLists().length > 1 ? `<div class="row col"><span class="k">Lista</span><div class="catgrid">${shopLists().map(l => `<button class="chip ${(SF.list || 'main') === l.id ? 'on' : ''}" data-a="sf" data-k="list" data-v="${l.id}">${esc(l.emoji || '🛒')} ${esc(l.name)}</button>`).join('')}</div></div>` : ''}
+    <div class="row col"><label for="sf-note">Uwagi</label><input id="sf-note" type="text" data-si="note" value="${esc(SF.note || '')}" placeholder="np. bez laktozy, marka…"></div>
+  </div>
+  <div class="hint" style="text-align:center;margin-bottom:12px">Dodane ${timeAgo(SF.c || SF.u)}${SF.addedBy ? ' · ' + esc(person(SF.addedBy).name) : ''}</div>
+  <button class="btn danger block" data-a="sdel">${ic('trash', 18)} Usuń z listy</button><div style="height:8px"></div>
+  <button class="btn pri block" data-a="ssave">${ic('check', 18, 2.4)} Zapisz</button>`;
+}
+
+/* ======================================================================
+   WIADOMOŚCI + POWIADOMIENIA PUSH (ntfy)
+   ====================================================================== */
+const DEF_QUICK = ['🏠 Wracam do domu', '🚗 Wyjeżdżam', '⏰ Spóźnię się', '🛒 Jestem w sklepie – coś kupić?', '🍝 Jedzenie gotowe!', '📞 Zadzwoń, gdy możesz', '✅ Zrobione!', '❤️ Myślę o Tobie'];
+const ncfg = () => D.cfg.notify || { id: 'notify', u: 1, justyna: '', marcin: '', quick: DEF_QUICK };
+const otherPerson = () => V.me === 'justyna' ? 'marcin' : V.me === 'marcin' ? 'justyna' : '';
+const hasPush = o => !!(o && ncfg()[o]);
+const quickMsgs = () => (ncfg().quick && ncfg().quick.length ? ncfg().quick : DEF_QUICK);
+const msgsAll = () => Object.values(D.msgs).filter(m => !m.del).sort((a, b) => (b.c || 0) - (a.c || 0));
+const unread = () => V.me ? msgsAll().filter(m => m.to === V.me && (m.c || 0) > (V.msgSeen || 0)).length : 0;
+
+async function sendMsg(text) {
+  text = (text || '').trim(); if (!text) return;
+  if (!V.me) { openWhoAmI(false); return; }
+  const to = otherPerson();
+  const m = { id: uid(), from: V.me, to, text, c: Date.now() };
+  put('msgs', m, true); sync();
+  let pushed = false;
+  if (hasPush(to)) pushed = await pushNtfy(ncfg()[to], person(V.me).name, text);
+  toast(`Wysłano do: <b>${esc(person(to).name)}</b>${hasPush(to) ? (pushed ? ' · 🔔 powiadomienie poszło' : ' · ⚠️ push nie doszedł (brak sieci?)') : ' · bez powiadomienia push (brak kanału ntfy)'}`, 3500);
+  UI.msgtxt = ''; buzz(20); refreshSheet(); render();
+}
+async function pushNtfy(topic, title, message) {
+  try {
+    const r = await fetch(V.ntfyServer || 'https://ntfy.sh/', { method: 'POST', body: JSON.stringify({ topic, title: 'Odhaczone · ' + title, message, priority: 4, tags: ['speech_balloon'], click: location.origin + location.pathname }) });
+    return r.ok;
+  } catch (e) { return false; }
+}
+function openMsgs() {
+  if (V.me) { V.msgSeen = Date.now(); saveDev(); render(); }
+  openSheet(msgsHtml, { live: true });
+}
+function msgsHtml() {
+  const to = otherPerson();
+  if (!to) return `<div class="sh-top"><h2>Wiadomości</h2><button class="ibtn" data-a="closesheet">${ic('x')}</button></div><div class="empty soft">Najpierw wybierz, kim jesteś na tym telefonie.</div><button class="btn pri block" data-a="whoami">Wybierz</button>`;
+  const ms = msgsAll().slice(0, 30);
+  return `<div class="sh-top"><button class="ibtn" data-a="closesheet">${ic('x')}</button><h2>Do: ${esc(person(to).name)}</h2><span style="width:40px"></span></div>
+  ${hasPush(to) ? `<div class="hint" style="margin:-6px 4px 12px">🔔 ${esc(person(to).name)} dostanie powiadomienie na telefon.</div>` : `<div class="note-box">🔕 ${esc(person(to).name)} nie ma jeszcze kanału powiadomień – wiadomość pojawi się dopiero po otwarciu aplikacji. <button class="linkbtn" data-a="pushhelp">Jak włączyć?</button></div>`}
+  <div class="qgrid">${quickMsgs().map(q => `<button class="qmsg" data-a="msgquick" data-t="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+  <div class="qc-in" style="margin:12px 0 18px"><input id="msgtxt" data-in="msgtxt" value="${esc(UI.msgtxt || '')}" placeholder="Własna wiadomość…" maxlength="200" autocomplete="off" enterkeyhint="send"><button class="qc-btn" data-a="msgsend" aria-label="Wyślij">${ic('right', 22, 2.4)}</button></div>
+  ${ms.length ? `<div class="sec-title" style="margin-top:4px">Ostatnie</div><div class="rows"><div class="hist">${ms.map(m => `<div class="h ${m.from === V.me ? 'mine' : ''}">${avatar(m.from, 'sm')}<span class="t">${esc(m.text)}</span><span class="w">${timeAgo(m.c)}</span></div>`).join('')}</div></div>` : ''}`;
+}
+function pushHelpHtml() {
+  const me = V.me, topic = me ? ncfg()[me] : '';
+  return `<div class="sh-top"><button class="ibtn" data-a="closesheet">${ic('x')}</button><h2>Powiadomienia</h2><span style="width:40px"></span></div>
+  <div class="rows"><div class="row col"><div class="hint" style="font-size:.9em">Przeglądarka nie potrafi sama „obudzić” telefonu bez serwera powiadomień. Używamy darmowej aplikacji <b>ntfy</b> – to ona daje sygnał i dymek na ekranie, nawet gdy Odhaczone jest zamknięte.</div>
+  <ol class="steps">
+    <li>Zainstaluj <b>ntfy</b> ze Sklepu Play / App Store.</li>
+    <li>Tutaj kliknij <b>Utwórz mój kanał</b> i <b>Kopiuj nazwę</b>.</li>
+    <li>W ntfy stuknij <b>+</b>, wklej nazwę kanału, <b>Subskrybuj</b>.</li>
+    <li>Kliknij <b>Wyślij test do siebie</b> – telefon powinien zadzwonić.</li>
+    <li>To samo robi druga osoba na swoim telefonie. Kanały synchronizują się same.</li>
+  </ol></div>
+  <div class="row"><span class="k">Mój kanał</span><span class="v">${topic ? `<code>${esc(topic)}</code>` : '<span class="pill off">brak</span>'}</span></div>
+  <div class="row col">${topic ? `<button class="btn soft block" data-a="pushcopy">${ic('copy', 18)} Kopiuj nazwę kanału</button><button class="btn block" data-a="pushtest">🔔 Wyślij test do siebie</button><button class="btn danger block" data-a="pushoff">Wyłącz mój kanał</button>` : `<button class="btn pri block" data-a="pushnew">Utwórz mój kanał</button>`}</div>
+  <div class="row"><span class="k">${esc(person(otherPerson() || 'justyna').name)}</span><span class="v">${hasPush(otherPerson()) ? '<span class="pill ok">ma kanał</span>' : '<span class="pill off">jeszcze nie</span>'}</span></div>
+  <div class="row col"><div class="hint">Nazwa kanału działa jak hasło – nie udostępniaj jej nikomu poza domem. Wiadomości przechodzą przez publiczny serwer ntfy.sh.</div></div></div>`;
+}
+
+/* ======================================================================
    ARKUSZE (bottom sheets)
    ====================================================================== */
 let SH = null; // { render: fn, onClose: fn }
@@ -928,6 +1203,9 @@ function openMenu(btn) {
   const m = document.createElement('div'); m.className = 'menu'; m.id = 'menu';
   const o = currentTab();
   m.innerHTML = `
+    <button data-a="msgs">${ic('bell', 20)} Wiadomość do ${esc(person(otherPerson() || 'justyna').name)}</button>
+    ${V.showStats ? `<button data-a="tab" data-v="stats">${ic('chart', 20)} Bilans miesiąca</button>` : ''}
+    <hr>
     <button data-a="addlog">${ic('check', 20)} Dodaj zrobione</button>
     <button data-a="addgoal">${ic('flag', 20)} Dodaj cel</button>
     ${o !== 'stats' ? `<button data-a="copyprev">${ic('copy', 20)} Kopiuj cele z poprzedniego miesiąca</button>` : ''}
@@ -980,8 +1258,34 @@ function viewSettings() {
   <div class="sec-title">Ten telefon</div>
   <div class="rows">
     <div class="row col"><span class="k">Kim jesteś na tym telefonie?</span>${seg('me', [['justyna', esc(person('justyna').name)], ['marcin', esc(person('marcin').name)]], V.me)}</div>
-    <div class="row col"><span class="k">Po otwarciu pokazuj</span>${seg('startTab', [['me', 'Moją listę'], ['wspolne', 'Wspólne'], ['last', 'Ostatnią']], V.startTab)}</div>
+    <div class="row col"><span class="k">Po otwarciu pokazuj</span>${chipsel('startTab', [['me', 'Moją listę'], ['wspolne', 'Wspólne'], ['meals', 'Jadłospis'], ['shop', 'Zakupy'], ['last', 'Ostatnio otwarte']], V.startTab)}</div>
   </div>
+
+  <div class="sec-title">Okna aplikacji</div>
+  <div class="rows">
+    ${tog('showMeals', 'Jadłospis', 'Plan posiłków na każdy dzień')}
+    ${tog('showShop', 'Zakupy', 'Wspólna lista zakupów')}
+    ${tog('showStats', 'Bilans', 'Podsumowanie miesiąca')}
+    ${V.showStats && V.showMeals && V.showShop ? tog('statsInNav', 'Bilans w dolnym pasku', 'Domyślnie jest w menu ⋯, żeby pasek się nie tłoczył') : ''}
+  </div>
+
+  <div class="sec-title">Wiadomości i powiadomienia</div>
+  <div class="rows">
+    <div class="row click" data-a="pushhelp"><div><label>Powiadomienia na telefon (ntfy)</label><div class="hint">Sygnał i dymek, gdy druga osoba wyśle „Wracam do domu”</div></div><span class="vpill">${V.me && hasPush(V.me) ? '🔔 włączone' : 'skonfiguruj'} ${ic('right', 16)}</span></div>
+    <div class="row"><div><label>Powiadomienia przy otwartej aplikacji</label><div class="hint">Systemowy dymek, gdy aplikacja działa w tle</div></div><button class="btn sm" data-a="notifperm">${'Notification' in window && Notification.permission === 'granted' ? 'włączone' : 'Zezwól'}</button></div>
+    <div class="row col"><label for="qmsgs">Szybkie wiadomości <span class="hint">(jedna w linii, wspólne dla obu telefonów)</span></label><textarea id="qmsgs" data-quick="1" rows="6">${esc(quickMsgs().join('\n'))}</textarea></div>
+  </div>
+
+  ${V.showMeals ? `<div class="sec-title">Jadłospis – posiłki dnia</div>
+  <div class="rows">${slots().map((x, i) => `<div class="row"><input type="text" data-slotf="${x.id}" data-f="emoji" value="${esc(x.emoji)}" maxlength="6" style="max-width:62px;text-align:center"><input type="text" data-slotf="${x.id}" data-f="name" value="${esc(x.name)}" maxlength="24"><button class="ibtn" data-a="slotmove" data-v="${x.id}" ${i === 0 ? 'disabled style="opacity:.3"' : ''}>${ic('up', 18)}</button><button class="ibtn" data-a="slotdel" data-v="${x.id}">${ic('trash', 18)}</button></div>`).join('')}
+    <div class="row col"><button class="btn soft block" data-a="slotadd">${ic('plus', 18, 2)} Dodaj posiłek dnia (np. II śniadanie)</button></div></div>` : ''}
+
+  ${V.showShop ? `<div class="sec-title">Zakupy</div>
+  <div class="rows">
+    ${tog('shopGroup', 'Grupuj według działów sklepu', 'Warzywa, nabiał, chemia… – kolejność jak w sklepie')}
+    ${shopLists().map(l => `<div class="row"><input type="text" data-listf="${l.id}" data-f="emoji" value="${esc(l.emoji || '🛒')}" maxlength="6" style="max-width:62px;text-align:center"><input type="text" data-listf="${l.id}" data-f="name" value="${esc(l.name)}" maxlength="24">${shopLists().length > 1 ? `<button class="ibtn" data-a="listdel" data-v="${l.id}">${ic('trash', 18)}</button>` : ''}</div>`).join('')}
+    <div class="row col"><button class="btn soft block" data-a="slistadd">${ic('plus', 18, 2)} Nowa lista (np. Drogeria, Na działkę)</button></div>
+  </div>` : ''}
 
   <div class="sec-title">Wygląd</div>
   <div class="rows">
@@ -1109,7 +1413,7 @@ async function sync() {
   }
 }
 function applyRemote(items) {
-  let changed = false; const notes = [];
+  let changed = false; const notes = [], incoming = [];
   items.forEach(it => {
     const t = it.t; if (!TYPES.includes(t) || !it.id) return;
     const cur = D[t][it.id];
@@ -1118,8 +1422,14 @@ function applyRemote(items) {
     const e = Object.assign({}, it); delete e.t; delete e.r;
     if (t === 'checks' && !firstSync && e.by && e.by !== V.me && e.v > 0 && (!cur || (cur.v || 0) < e.v) && D.goals[e.g]) notes.push({ by: e.by, title: D.goals[e.g].title });
     if (t === 'logs' && !firstSync && !cur && !e.del && e.by && e.by !== V.me) notes.push({ by: e.by, title: e.title });
+    if (t === 'msgs' && !firstSync && !cur && V.me && e.to === V.me && e.from !== V.me && Date.now() - (e.c || 0) < 864e5) incoming.push(e);
     D[t][it.id] = e; changed = true;
     const k = t + '/' + it.id; if (D.dirty[k] && D.dirty[k] <= e.u) delete D.dirty[k];
+  });
+  incoming.forEach(m => {
+    toast(`${avatar(m.from, 'sm')} <span><b>${esc(person(m.from).name)}:</b> ${esc(m.text)}</span>`, 6000);
+    if (navigator.vibrate && V.vibrate) try { navigator.vibrate([200, 100, 200]); } catch (e) { }
+    if ('Notification' in window && Notification.permission === 'granted' && navigator.serviceWorker) navigator.serviceWorker.ready.then(r => r.showNotification(person(m.from).name, { body: m.text, icon: 'icon-192.png', badge: 'icon-192.png', tag: m.id, vibrate: [200, 100, 200] })).catch(() => { });
   });
   if (V.notify && notes.length) {
     const n = notes[notes.length - 1];
@@ -1164,7 +1474,7 @@ function copyText(t, msg) {
    ZDARZENIA
    ====================================================================== */
 const A = {
-  tab: el => { UI.tab = el.dataset.v; V.lastTab = UI.tab; UI.cat = ''; UI.q = ''; saveDev(); render(); window.scrollTo({ top: 0 }); },
+  tab: el => { closeMenu(); UI.tab = el.dataset.v; V.lastTab = UI.tab; UI.cat = ''; UI.q = ''; saveDev(); render(); window.scrollTo({ top: 0 }); },
   month: el => { UI.month = addMonths(UI.month, +el.dataset.v); UI.sel = UI.month === thisMonth() ? today() : UI.month + '-01'; render(); },
   gotoday: () => { closeMenu(); UI.month = thisMonth(); UI.sel = today(); render(); },
   gotoday2: el => { UI.sel = el.dataset.v; UI.month = UI.sel.slice(0, 7); UI.tab = UI.bf || V.me || 'wspolne'; render(); window.scrollTo({ top: 0 }); },
@@ -1183,6 +1493,54 @@ const A = {
   savelog: () => saveLog(),
   dellog: () => { if (!confirm('Usunąć ten wpis?')) return; put('logs', Object.assign({}, D.logs[LF.id], { del: true })); LF = null; closeSheet(); toast('Usunięto wpis'); },
   bf: el => { UI.bf = el.dataset.v; render(); },
+  // jadłospis
+  mday: el => { UI.msel = el.dataset.v; render(); },
+  mday2: el => { UI.msel = el.dataset.v; UI.mmode = 'day'; render(); window.scrollTo({ top: 0 }); },
+  mweek: el => { UI.msel = addDays(UI.msel, +el.dataset.v); render(); },
+  mmode: el => { UI.mmode = el.dataset.v; render(); },
+  madd: el => { const sl = el.dataset.v; addMeal(sl, (UI.ma || {})[sl]); UI.ma[sl] = ''; render(); const x = $('#ma-' + sl); if (x) x.focus(); },
+  maddsheet: () => openMealForm(null),
+  mfav: el => { const f = mealHistory().find(x => x.title === el.dataset.t); openMealForm(null, { title: el.dataset.t, slot: f ? f.m.slot : slots()[0].id, ingr: f ? f.m.ingr || '' : '', note: f ? f.m.note || '' : '' }); },
+  mtick: el => { const m = D.meals[el.dataset.v]; put('meals', Object.assign({}, m, { done: !m.done, by: m.done ? '' : V.me })); buzz(12); },
+  mopen: el => openMealForm(D.meals[el.dataset.v]),
+  mf: el => { MF[el.dataset.k] = el.dataset.v; paintSheet(); },
+  mfsugg: el => { const f = mealHistory().find(x => x.title === el.dataset.t); MF.title = el.dataset.t; if (f) { if (!MF.ingr) MF.ingr = f.m.ingr || ''; if (!MF.note) MF.note = f.m.note || ''; } paintSheet(); },
+  msave: () => saveMeal(),
+  mdel: () => { if (!confirm('Usunąć ten posiłek z planu?')) return; put('meals', Object.assign({}, D.meals[MF.id], { del: true })); MF = null; closeSheet(); },
+  mfshop: () => { const lines = (MF.ingr || '').split('\n').filter(x => x.trim()); if (!lines.length) { toast('Najpierw wpisz składniki (jeden w linii)'); return; } ingrToShop(lines, MF.title); },
+  mcopyweek: () => {
+    const week = weekOf(UI.msel); let n = 0;
+    week.forEach(d => { if (mealsOn(d).length) return; mealsOn(addDays(d, -7)).forEach((m, i) => { put('meals', Object.assign(clone(m), { id: uid(), date: d, done: false, by: '', c: Date.now() + n + i }), true); n++; }); });
+    render(); toast(n ? `Skopiowano ${n} ${plural(n, 'posiłek', 'posiłki', 'posiłków')} (tylko do pustych dni)` : 'Brak posiłków do skopiowania (albo dni są już zaplanowane)');
+  },
+  mtoshop: () => { const lines = []; weekOf(UI.msel).forEach(d => mealsOn(d).filter(m => !m.done).forEach(m => (m.ingr || '').split('\n').forEach(x => { if (x.trim()) lines.push(x); }))); if (!lines.length) { toast('Posiłki w tym tygodniu nie mają wpisanych składników'); return; } ingrToShop(lines, 'jadłospis'); },
+  mclearday: () => { const ms = mealsOn(UI.msel); if (!confirm(`Usunąć ${ms.length} ${plural(ms.length, 'posiłek', 'posiłki', 'posiłków')} z tego dnia?`)) return; ms.forEach(m => put('meals', Object.assign({}, m, { del: true }), true)); render(); },
+  // zakupy
+  sadd: () => { if (!(UI.sq || '').trim()) { const x = $('#sq'); if (x) x.focus(); return; } addShop(UI.sq); const x = $('#sq'); if (x) x.focus(); },
+  sfreq: el => addShop(el.dataset.t),
+  stick: el => { const x = D.shop[el.dataset.v]; put('shop', Object.assign({}, x, { done: !x.done, doneBy: x.done ? '' : V.me })); buzz(x.done ? 8 : 14); },
+  sopen: el => openShopForm(D.shop[el.dataset.v]),
+  sf: el => { SF[el.dataset.k] = el.dataset.v; paintSheet(); },
+  ssave: () => { if (!(SF.title || '').trim()) { toast('Wpisz nazwę'); return; } const x = Object.assign({}, D.shop[SF.id], { title: SF.title.trim(), qty: (SF.qty || '').trim(), grp: SF.grp, list: SF.list || 'main', note: (SF.note || '').trim() }); put('shop', x); SF = null; closeSheet(); },
+  sdel: () => { put('shop', Object.assign({}, D.shop[SF.id], { del: true })); SF = null; closeSheet(); },
+  sclear: () => { const got = shopItems(UI.slist).filter(x => x.done); got.forEach(x => put('shop', Object.assign({}, x, { del: true }), true)); render(); toast(`Usunięto z koszyka: ${got.length}`); },
+  sshare: () => { const items = shopItems(UI.slist).filter(x => !x.done); if (!items.length) { toast('Lista jest pusta'); return; } let t = '🛒 ' + (shopLists().find(l => l.id === UI.slist) || {}).name + '\n'; GROUPS.forEach(g => { const xs = items.filter(x => (x.grp || 'inne') === g[0]); if (xs.length) t += `\n${g[2]} ${g[1]}\n` + xs.map(x => `• ${x.title}${x.qty ? ' – ' + x.qty : ''}${x.note ? ' (' + x.note + ')' : ''}`).join('\n') + '\n'; }); if (navigator.share) navigator.share({ text: t }).catch(() => { }); else copyText(t, 'Lista skopiowana'); },
+  slist: el => { UI.slist = el.dataset.v; render(); },
+  slistadd: () => { const n = (prompt('Nazwa nowej listy (np. Drogeria, Na działkę):') || '').trim(); if (!n) return; const c = clone(D.cfg.shopcfg || { id: 'shopcfg', lists: shopLists() }); const id = 'l' + uid(); c.lists.push({ id, name: n.slice(0, 24), emoji: '🛍️' }); put('cfg', c, true); UI.slist = id; render(); },
+  listdel: el => { const l = shopLists().find(x => x.id === el.dataset.v); if (!l || !confirm(`Usunąć listę „${l.name}” razem z jej produktami?`)) return; const c = clone(D.cfg.shopcfg); c.lists.find(x => x.id === l.id).del = true; put('cfg', c, true); shopItems(l.id).forEach(x => put('shop', Object.assign({}, x, { del: true }), true)); render(); },
+  slotadd: () => { const n = (prompt('Nazwa posiłku dnia (np. II śniadanie, Podwieczorek):') || '').trim(); if (!n) return; const c = clone(D.cfg.mealcfg || { id: 'mealcfg', slots: slots() }); c.slots.push({ id: 's' + uid(), name: n.slice(0, 24), emoji: '🍽️' }); put('cfg', c); },
+  slotdel: el => { const x = slots().find(s => s.id === el.dataset.v); if (!x || !confirm(`Usunąć „${x.name}” z jadłospisu? Zaplanowane posiłki trafią do „Inne”.`)) return; const c = clone(D.cfg.mealcfg || { id: 'mealcfg', slots: slots() }); c.slots = c.slots.filter(s => s.id !== x.id); put('cfg', c); },
+  slotmove: el => { const c = clone(D.cfg.mealcfg || { id: 'mealcfg', slots: slots() }); const i = c.slots.findIndex(s => s.id === el.dataset.v); if (i > 0) { [c.slots[i - 1], c.slots[i]] = [c.slots[i], c.slots[i - 1]]; put('cfg', c); } },
+  // wiadomości
+  msgs: () => { closeMenu(); openMsgs(); },
+  msgquick: el => sendMsg(el.dataset.t),
+  msgsend: () => sendMsg(UI.msgtxt),
+  pushhelp: () => openSheet(pushHelpHtml, { live: true }),
+  pushnew: () => { if (!V.me) { openWhoAmI(false); return; } const c = clone(ncfg()); c[V.me] = 'odhaczone-' + V.me + '-' + Math.random().toString(36).slice(2, 8) + Math.random().toString(36).slice(2, 8); put('cfg', c); refreshSheet(); },
+  pushcopy: () => copyText(ncfg()[V.me], 'Nazwa kanału skopiowana – wklej ją w aplikacji ntfy'),
+  pushtest: async () => { const ok = await pushNtfy(ncfg()[V.me], 'test', '🔔 Działa! Tak będą wyglądać wiadomości od drugiej osoby.'); toast(ok ? 'Wysłano test – sprawdź powiadomienie' : 'Nie udało się wysłać (brak internetu?)'); },
+  pushoff: () => { if (!confirm('Wyłączyć powiadomienia na tym kanale? Druga osoba nie będzie mogła Cię „zawołać”.')) return; const c = clone(ncfg()); c[V.me] = ''; put('cfg', c); refreshSheet(); },
+  notifperm: () => { if (!('Notification' in window)) { toast('Ta przeglądarka nie obsługuje powiadomień'); return; } Notification.requestPermission().then(() => render()); },
   catf: el => { UI.cat = UI.cat === el.dataset.v ? '' : el.dataset.v; render(); },
   collapse: el => { const k = el.dataset.v; V.collapsed[k] = !isClosed(k); saveDev(); render(); },
   add: () => { closeMenu(); openLogForm(null); },
@@ -1286,6 +1644,11 @@ document.addEventListener('input', e => {
   const el = e.target;
   if (el.dataset.in === 'q') { UI.q = el.value; render(); return; }
   if (el.dataset.in === 'qa') { UI.qa = el.value; return; }
+  if (el.dataset.in === 'ma') { const had = !!UI.ma[el.dataset.slot]; UI.ma[el.dataset.slot] = el.value; if (had !== !!el.value) render(); return; }
+  if (el.dataset.in === 'sq') { UI.sq = el.value; return; }
+  if (el.dataset.in === 'msgtxt') { UI.msgtxt = el.value; return; }
+  if (el.dataset.mi && MF) { MF[el.dataset.mi] = el.value; return; }
+  if (el.dataset.si && SF) { SF[el.dataset.si] = el.value; return; }
   if (el.dataset.li && LF) { LF[el.dataset.li] = el.value; return; }
   if (el.dataset.fi && F) { F[el.dataset.fi] = el.value; return; }
   if (el.dataset.ci && CF) { CF[el.dataset.ci] = el.value; if (el.dataset.ci === 'emoji') { paintSheet(); const x = $('[data-ci="emoji"]'); if (x) { x.focus(); x.setSelectionRange(99, 99); } } return; }
@@ -1293,6 +1656,11 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   const el = e.target;
+  if (el.dataset.mc && MF) { MF[el.dataset.mc] = el.checked; return; }
+  if (el.dataset.mi === 'date' && MF) { paintSheet(); return; }
+  if (el.dataset.quick) { const c = clone(ncfg()); c.quick = el.value.split('\n').map(x => x.trim()).filter(Boolean).slice(0, 16); put('cfg', c, true); toast('Zapisano szybkie wiadomości'); return; }
+  if (el.dataset.slotf) { const c = clone(D.cfg.mealcfg || { id: 'mealcfg', slots: slots() }); const x = c.slots.find(s => s.id === el.dataset.slotf); if (x && el.value.trim()) { x[el.dataset.f] = el.value.trim(); put('cfg', c, true); } return; }
+  if (el.dataset.listf) { const c = clone(D.cfg.shopcfg || { id: 'shopcfg', lists: shopLists() }); const x = c.lists.find(s => s.id === el.dataset.listf); if (x && el.value.trim()) { x[el.dataset.f] = el.value.trim(); put('cfg', c, true); } return; }
   if (el.dataset.ch === 'seldate') { if (el.value) { UI.sel = el.value; UI.month = el.value.slice(0, 7); render(); } return; }
   if (el.dataset.li === 'date' && LF) { paintSheet(); return; }
   if (el.dataset.fc && F) { F[el.dataset.fc] = el.checked; return; }
@@ -1309,6 +1677,10 @@ document.addEventListener('change', e => {
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { if ($('#menu')) closeMenu(); else if (SH) closeSheet(); }
   if (e.key === 'Enter' && e.target.id === 'qa') { e.preventDefault(); A.qadd(); }
+  if (e.key === 'Enter' && e.target.id && e.target.id.startsWith('ma-')) { e.preventDefault(); A.madd({ dataset: { v: e.target.dataset.slot } }); }
+  if (e.key === 'Enter' && e.target.id === 'sq') { e.preventDefault(); A.sadd(); }
+  if (e.key === 'Enter' && e.target.id === 'msgtxt') { e.preventDefault(); A.msgsend(); }
+  if (e.key === 'Enter' && e.target.id === 'mf-title') { e.preventDefault(); saveMeal(); }
   if (e.key === 'Enter' && e.target.id === 'l-title') { e.preventDefault(); saveLog(); }
   if (e.key === 'Enter' && e.target.id === 'f-title') { e.preventDefault(); saveGoal(); }
   if (e.key === 'Enter' && e.target.id === 'c-name') { e.preventDefault(); saveCat(); }
