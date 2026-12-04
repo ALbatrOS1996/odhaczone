@@ -1,5 +1,5 @@
 /* Service worker – praca offline. Strona: sieć najpierw, potem pamięć. */
-var VERSION = 'odh-3.0.0';
+var VERSION = 'odh-3.1.0';
 var ASSETS = ['./', './index.html', './style.css', './app.js', './Kod.gs', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {

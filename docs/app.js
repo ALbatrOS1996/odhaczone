@@ -1,7 +1,7 @@
 /* ===== Odhaczone – wspólna lista celów na miesiąc ===== */
 'use strict';
 
-const VERSION = '3.0';
+const VERSION = '3.1';
 const LS_DATA = 'odh-data-v1', LS_DEV = 'odh-device-v1';
 const OWNERS = ['justyna', 'marcin', 'wspolne'];
 const TYPES = ['cats', 'goals', 'checks', 'cfg', 'logs', 'meals', 'shop', 'msgs'];
@@ -822,7 +822,7 @@ function ingrToShop(lines, src) {
 /* ======================================================================
    ZAKUPY
    ====================================================================== */
-const GROUPS = [
+const DEF_GROUPS = [
   ['warzywa', 'Warzywa i owoce', '🥦', ['pomidor', 'ogór', 'sałat', 'marchew', 'cebul', 'czosn', 'ziemniak', 'papryk', 'jabł', 'banan', 'cytryn', 'pomarań', 'owoc', 'warzyw', 'brokuł', 'kapust', 'pietruszk', 'koperek', 'szczypior', 'awokad', 'grusz', 'winogr', 'trusk', 'malin', 'borówk', 'cukini', 'bakłażan', 'por ', 'seler', 'pieczark', 'grzyb', 'rzodkiew', 'buraki', 'szpinak', 'rukol', 'kiwi', 'mandaryn', 'limonk', 'imbir', 'bazyli']],
   ['pieczywo', 'Pieczywo', '🍞', ['chleb', 'bułk', 'bagiet', 'rogal', 'tortill', 'pieczyw', 'chałk', 'grahamk', 'drożdżów']],
   ['nabial', 'Nabiał i jajka', '🧀', ['mleko', 'ser', 'jogurt', 'kefir', 'śmietan', 'masło', 'jaj', 'twaróg', 'twarog', 'maślank', 'mozzarell', 'parmezan', 'feta', 'serek', 'skyr']],
@@ -836,14 +836,22 @@ const GROUPS = [
   ['higiena', 'Higiena', '🪥', ['szampon', 'mydło', 'pasta', 'szczoteczk', 'dezodorant', 'krem', 'żel pod', 'płatki kosmet', 'patyczki', 'podpaski', 'tampony', 'maszynk', 'nić']],
   ['inne', 'Inne', '🛒', []]
 ];
-const grp = id => GROUPS.find(g => g[0] === id) || GROUPS[GROUPS.length - 1];
+const GRP_EMOJI = ['🛒', '🥦', '🍎', '🍞', '🧀', '🥚', '🍗', '🐟', '🍝', '🥫', '🧊', '🧃', '☕', '🍷', '🍫', '🧂', '🧴', '🪥', '💊', '🐱', '🐶', '👶', '🌱', '🏠', '🔧', '🎁', '📚', '🧦', '🥖', '🍕', '🥗', '🌶️'];
+function groups() {
+  const c = D.cfg.shopgrp;
+  let gs = c && c.groups ? c.groups.filter(g => !g.del) : DEF_GROUPS.map(g => ({ id: g[0], name: g[1], emoji: g[2], kw: g[3] }));
+  if (!gs.some(g => g.id === 'inne')) gs = gs.concat([{ id: 'inne', name: 'Inne', emoji: '🛒', kw: [] }]);
+  return gs;
+}
+function grpCfg() { return clone(D.cfg.shopgrp && D.cfg.shopgrp.groups ? D.cfg.shopgrp : { id: 'shopgrp', groups: groups() }); }
+const grp = id => { const gs = groups(); return gs.find(g => g.id === id) || gs.find(g => g.id === 'inne'); };
 const shopLists = () => ((D.cfg.shopcfg && D.cfg.shopcfg.lists) || [{ id: 'main', name: 'Zakupy', emoji: '🛒' }]).filter(l => !l.del);
 const shopItems = list => Object.values(D.shop).filter(s => !s.del && (s.list || 'main') === list);
 function guessGrp(title) {
   const t = ' ' + title.toLowerCase() + ' ';
   const prev = Object.values(D.shop).filter(s => s.title.toLowerCase() === title.toLowerCase()).sort((a, b) => (b.u || 0) - (a.u || 0))[0];
   if (prev && prev.grp) return prev.grp;
-  for (const g of GROUPS) if (g[3].some(k => t.includes(k))) return g[0];
+  for (const g of groups()) if ((g.kw || []).some(k => k && t.includes(k.toLowerCase()))) return g.id;
   return 'inne';
 }
 function parseQty(s) {
@@ -878,12 +886,13 @@ function viewShop() {
   h += `<div class="chips">${ls.map(l => { const n = shopItems(l.id).filter(s => !s.done).length; return `<button class="chip ${l.id === list ? 'on' : ''}" data-a="slist" data-v="${l.id}">${esc(l.emoji || '🛒')} ${esc(l.name)}${n ? ` <span class="n">${n}</span>` : ''}</button>`; }).join('')}<button class="chip" data-a="slistadd">${ic('plus', 16, 2)} Lista</button></div>`;
   h += `<div class="quick-card"><div class="qc-in"><input id="sq" data-in="sq" value="${esc(UI.sq)}" placeholder="Dodaj, np. mleko 2 l, 6 jajek" maxlength="80" autocomplete="off" enterkeyhint="done"><button class="qc-btn" data-a="sadd" aria-label="Dodaj">${ic('plus', 22, 2.4)}</button></div>`;
   const fr = shopFreq(list, todo.map(s => s.title.toLowerCase())).slice(0, 12);
-  h += fr.length ? `<div class="qc-sub">Często kupujemy · stuknij, by dodać</div><div class="qc-recent">${fr.map(f => `<button class="rchip" data-a="sfreq" data-t="${esc(f.title)}">${grp(guessGrp(f.title))[2]} ${esc(f.title)}</button>`).join('')}</div>` : `<div class="hint" style="margin:10px 2px 0">Dział sklepu dobiera się sam. Ilość możesz wpisać przed albo po nazwie.</div>`;
+  h += fr.length ? `<div class="qc-sub">Często kupujemy · stuknij, by dodać</div><div class="qc-recent">${fr.map(f => `<button class="rchip" data-a="sfreq" data-t="${esc(f.title)}">${grp(guessGrp(f.title)).emoji} ${esc(f.title)}</button>`).join('')}</div>` : `<div class="hint" style="margin:10px 2px 0">Dział sklepu dobiera się sam. Ilość możesz wpisać przed albo po nazwie.</div>`;
   h += `</div>`;
   if (!todo.length && !got.length) h += `<div class="empty soft" style="margin-top:14px"><div class="big">🧺</div><div>Dopisz pierwszy produkt. Lista jest wspólna – widzicie ją oboje.</div></div>`;
   if (todo.length) {
     if (V.shopGroup) {
-      GROUPS.forEach(g => { const xs = todo.filter(s => (s.grp || 'inne') === g[0]).sort((a, b) => (a.c || 0) - (b.c || 0)); if (xs.length) h += `<div class="cat-h">${g[2]} ${esc(g[1])} <span class="n">${xs.length}</span></div><div class="rows">${xs.map(shopRow).join('')}</div>`; });
+      groups().forEach(g => { const xs = todo.filter(s => grp(s.grp).id === g.id).sort((a, b) => (a.c || 0) - (b.c || 0)); if (xs.length) h += `<div class="cat-h">${esc(g.emoji)} ${esc(g.name)} <span class="n">${xs.length}</span></div><div class="rows">${xs.map(shopRow).join('')}</div>`; });
+      h += `<div class="tools" style="margin-top:6px"><button class="btn sm" data-a="grplist">${ic('edit', 16)} Działy sklepu</button></div>`;
     } else h += `<div class="rows" style="margin-top:14px">${todo.sort((a, b) => (a.c || 0) - (b.c || 0)).map(shopRow).join('')}</div>`;
   }
   if (got.length) {
@@ -902,10 +911,10 @@ let SF = null;
 function openShopForm(s) { SF = clone(s); openSheet(shopFormHtml, {}); }
 function shopFormHtml() {
   return `<div class="sh-top"><button class="ibtn" data-a="closesheet">${ic('x')}</button><h2>Produkt</h2><button class="btn pri sm" data-a="ssave">Zapisz</button></div>
-  <div class="hcard"><div class="lbl">${grp(SF.grp)[2]} ${esc(grp(SF.grp)[1])}</div><input class="ttl" id="sf-title" data-si="title" value="${esc(SF.title)}" maxlength="80"></div>
+  <div class="hcard"><div class="lbl">${esc(grp(SF.grp).emoji)} ${esc(grp(SF.grp).name)}</div><input class="ttl" id="sf-title" data-si="title" value="${esc(SF.title)}" maxlength="80"></div>
   <div class="rows">
     <div class="row"><label for="sf-qty">Ilość</label><input id="sf-qty" class="narrow" type="text" data-si="qty" value="${esc(SF.qty || '')}" placeholder="np. 2 l"></div>
-    <div class="row col"><span class="k">Dział</span><div class="catgrid">${GROUPS.map(g => `<button class="chip ${SF.grp === g[0] ? 'on' : ''}" data-a="sf" data-k="grp" data-v="${g[0]}">${g[2]} ${esc(g[1])}</button>`).join('')}</div></div>
+    <div class="row col"><span class="k">Dział</span><div class="catgrid">${groups().map(g => `<button class="chip ${grp(SF.grp).id === g.id ? 'on' : ''}" data-a="sf" data-k="grp" data-v="${g.id}">${esc(g.emoji)} ${esc(g.name)}</button>`).join('')}<button class="chip" data-a="grpaddsf">${ic('plus', 16, 2)} Nowy dział</button></div></div>
     ${shopLists().length > 1 ? `<div class="row col"><span class="k">Lista</span><div class="catgrid">${shopLists().map(l => `<button class="chip ${(SF.list || 'main') === l.id ? 'on' : ''}" data-a="sf" data-k="list" data-v="${l.id}">${esc(l.emoji || '🛒')} ${esc(l.name)}</button>`).join('')}</div></div>` : ''}
     <div class="row col"><label for="sf-note">Uwagi</label><input id="sf-note" type="text" data-si="note" value="${esc(SF.note || '')}" placeholder="np. bez laktozy, marka…"></div>
   </div>
@@ -1196,6 +1205,45 @@ function catListHtml() {
   <div class="rows">${cs.map((c, i) => `<div class="catrow" style="--cc:${c.color};${c.hidden ? 'opacity:.5' : ''}"><span class="e">${c.emoji}</span><span class="n" data-a="editcat" data-v="${c.id}" style="cursor:pointer">${esc(c.name)}<small>${used[c.id] || 0} ${plural(used[c.id] || 0, 'cel', 'cele', 'celów')}${c.hidden ? ' · ukryta' : ''}</small></span><span class="a"><button data-a="catmove" data-v="${c.id}" data-d="-1" ${i === 0 ? 'disabled style="opacity:.3"' : ''}>${ic('up', 18)}</button><button data-a="catmove" data-v="${c.id}" data-d="1" ${i === cs.length - 1 ? 'disabled style="opacity:.3"' : ''}>${ic('down', 18)}</button><button data-a="editcat" data-v="${c.id}">${ic('edit', 18)}</button></span></div>`).join('')}</div>`;
 }
 
+/* ---------- działy sklepu ---------- */
+let GF = null;
+function openGrpList() { GF = null; openSheet(grpListHtml, { live: true }); }
+function grpListHtml() {
+  const gs = groups(), used = {};
+  Object.values(D.shop).forEach(x => { if (!x.del && !x.done) { const k = grp(x.grp).id; used[k] = (used[k] || 0) + 1; } });
+  return `<div class="sh-top"><button class="ibtn" data-a="closesheet">${ic('back')}</button><h2>Działy sklepu</h2><button class="btn pri sm" data-a="grpadd">${ic('plus', 16, 2)} Dodaj</button></div>
+  <div class="hint" style="margin:-6px 4px 10px">Ustaw kolejność jak w Waszym sklepie. Słowa kluczowe decydują, do którego działu produkt trafi sam. Działy są wspólne dla obu telefonów.</div>
+  <div class="rows">${gs.map((g, i) => `<div class="catrow"><span class="e">${esc(g.emoji)}</span><span class="n" data-a="grpedit" data-v="${g.id}" style="cursor:pointer">${esc(g.name)}<small>${(g.kw || []).length} ${plural((g.kw || []).length, 'słowo', 'słowa', 'słów')}${used[g.id] ? ` · ${used[g.id]} na liście` : ''}</small></span><span class="a"><button data-a="grpmove" data-v="${g.id}" data-d="-1" ${i === 0 ? 'disabled style="opacity:.3"' : ''}>${ic('up', 18)}</button><button data-a="grpmove" data-v="${g.id}" data-d="1" ${i === gs.length - 1 ? 'disabled style="opacity:.3"' : ''}>${ic('down', 18)}</button><button data-a="grpedit" data-v="${g.id}">${ic('edit', 18)}</button></span></div>`).join('')}</div>
+  <div style="height:10px"></div><button class="btn soft block" data-a="grpreset">Przywróć domyślne działy</button>`;
+}
+function openGrpForm(g, back) {
+  GF = g ? { id: g.id, name: g.name, emoji: g.emoji, kw: (g.kw || []).join(', ') } : { id: '', name: '', emoji: '🛒', kw: '' };
+  GF.isNew = !g; GF.back = back || 'list';
+  openSheet(grpFormHtml, { focus: g ? null : '#g-name' });
+}
+function grpFormHtml() {
+  return `<div class="sh-top"><button class="ibtn" data-a="grpback">${ic('back')}</button><h2>${GF.isNew ? 'Nowy dział' : 'Dział sklepu'}</h2><button class="btn pri sm" data-a="grpsave">Zapisz</button></div>
+  <div class="hcard"><div class="lbl">Nazwa</div><div class="ttl"><span>${esc(GF.emoji)}</span> <input class="ttl" id="g-name" data-gi="name" value="${esc(GF.name)}" placeholder="np. Dla kota, Apteka" maxlength="30" style="width:auto;display:inline;max-width:80%"></div></div>
+  <div class="rows">
+    <div class="row col"><span class="k">Ikona</span><div class="emojis">${GRP_EMOJI.map(e => `<button class="${GF.emoji === e ? 'on' : ''}" data-a="gemo" data-v="${e}">${e}</button>`).join('')}</div>
+      <div style="display:flex;gap:8px;align-items:center"><span class="hint">Albo wpisz własną:</span><input type="text" class="narrow" data-gi="emoji" value="${esc(GF.emoji)}" maxlength="8" style="max-width:90px;text-align:center"></div></div>
+    ${GF.id === 'inne' ? `<div class="row"><div class="hint">Tu trafia wszystko, czego nie rozpoznają inne działy.</div></div>` : `<div class="row col"><label for="g-kw">Słowa kluczowe <span class="hint">(po przecinku; wystarczy początek słowa, np. „karm” złapie „karma dla kota”)</span></label><textarea id="g-kw" data-gi="kw" rows="4" placeholder="np. karm, żwirek, przysmak">${esc(GF.kw)}</textarea></div>`}
+  </div>
+  ${GF.isNew || GF.id === 'inne' ? '' : `<button class="btn danger block" data-a="grpdel">${ic('trash', 18)} Usuń dział</button>`}`;
+}
+function saveGrp() {
+  const n = (GF.name || '').trim(); if (!n) { toast('Wpisz nazwę działu'); return; }
+  const c = grpCfg();
+  const kw = (GF.kw || '').split(/[,;\n]/).map(x => x.trim().toLowerCase()).filter(Boolean);
+  const g = { id: GF.id || 'g' + uid(), name: n.slice(0, 30), emoji: (GF.emoji || '🛒').trim(), kw: GF.id === 'inne' ? [] : kw };
+  const i = c.groups.findIndex(x => x.id === g.id);
+  if (i >= 0) c.groups[i] = g; else { const j = c.groups.findIndex(x => x.id === 'inne'); c.groups.splice(j >= 0 ? j : c.groups.length, 0, g); }
+  put('cfg', c, true);
+  const back = GF.back; GF = null;
+  if (back === 'sf' && SF) { SF.grp = g.id; openSheet(shopFormHtml); } else openGrpList();
+  render();
+}
+
 /* ---------- menu ---------- */
 function openMenu(btn) {
   closeMenu();
@@ -1283,6 +1331,7 @@ function viewSettings() {
   ${V.showShop ? `<div class="sec-title">Zakupy</div>
   <div class="rows">
     ${tog('shopGroup', 'Grupuj według działów sklepu', 'Warzywa, nabiał, chemia… – kolejność jak w sklepie')}
+    <div class="row click" data-a="grplist"><div><label>Działy sklepu</label><div class="hint">Dodawaj własne, zmieniaj kolejność i słowa kluczowe</div></div><span class="vpill">${groups().slice(0, 6).map(g => esc(g.emoji)).join(' ')} · ${groups().length} ${ic('right', 16)}</span></div>
     ${shopLists().map(l => `<div class="row"><input type="text" data-listf="${l.id}" data-f="emoji" value="${esc(l.emoji || '🛒')}" maxlength="6" style="max-width:62px;text-align:center"><input type="text" data-listf="${l.id}" data-f="name" value="${esc(l.name)}" maxlength="24">${shopLists().length > 1 ? `<button class="ibtn" data-a="listdel" data-v="${l.id}">${ic('trash', 18)}</button>` : ''}</div>`).join('')}
     <div class="row col"><button class="btn soft block" data-a="slistadd">${ic('plus', 18, 2)} Nowa lista (np. Drogeria, Na działkę)</button></div>
   </div>` : ''}
@@ -1524,8 +1573,18 @@ const A = {
   ssave: () => { if (!(SF.title || '').trim()) { toast('Wpisz nazwę'); return; } const x = Object.assign({}, D.shop[SF.id], { title: SF.title.trim(), qty: (SF.qty || '').trim(), grp: SF.grp, list: SF.list || 'main', note: (SF.note || '').trim() }); put('shop', x); SF = null; closeSheet(); },
   sdel: () => { put('shop', Object.assign({}, D.shop[SF.id], { del: true })); SF = null; closeSheet(); },
   sclear: () => { const got = shopItems(UI.slist).filter(x => x.done); got.forEach(x => put('shop', Object.assign({}, x, { del: true }), true)); render(); toast(`Usunięto z koszyka: ${got.length}`); },
-  sshare: () => { const items = shopItems(UI.slist).filter(x => !x.done); if (!items.length) { toast('Lista jest pusta'); return; } let t = '🛒 ' + (shopLists().find(l => l.id === UI.slist) || {}).name + '\n'; GROUPS.forEach(g => { const xs = items.filter(x => (x.grp || 'inne') === g[0]); if (xs.length) t += `\n${g[2]} ${g[1]}\n` + xs.map(x => `• ${x.title}${x.qty ? ' – ' + x.qty : ''}${x.note ? ' (' + x.note + ')' : ''}`).join('\n') + '\n'; }); if (navigator.share) navigator.share({ text: t }).catch(() => { }); else copyText(t, 'Lista skopiowana'); },
+  sshare: () => { const items = shopItems(UI.slist).filter(x => !x.done); if (!items.length) { toast('Lista jest pusta'); return; } let t = '🛒 ' + (shopLists().find(l => l.id === UI.slist) || {}).name + '\n'; groups().forEach(g => { const xs = items.filter(x => grp(x.grp).id === g.id); if (xs.length) t += `\n${g.emoji} ${g.name}\n` + xs.map(x => `• ${x.title}${x.qty ? ' – ' + x.qty : ''}${x.note ? ' (' + x.note + ')' : ''}`).join('\n') + '\n'; }); if (navigator.share) navigator.share({ text: t }).catch(() => { }); else copyText(t, 'Lista skopiowana'); },
   slist: el => { UI.slist = el.dataset.v; render(); },
+  grplist: () => openGrpList(),
+  grpadd: () => openGrpForm(null, 'list'),
+  grpaddsf: () => openGrpForm(null, 'sf'),
+  grpedit: el => openGrpForm(grp(el.dataset.v), 'list'),
+  grpback: () => { const b = GF && GF.back; GF = null; if (b === 'sf' && SF) openSheet(shopFormHtml); else openGrpList(); },
+  grpsave: () => saveGrp(),
+  gemo: el => { GF.emoji = el.dataset.v; paintSheet(); },
+  grpmove: el => { const c = grpCfg(), i = c.groups.findIndex(g => g.id === el.dataset.v), j = i + (+el.dataset.d); if (i < 0 || j < 0 || j >= c.groups.length) return; [c.groups[i], c.groups[j]] = [c.groups[j], c.groups[i]]; put('cfg', c, true); paintSheet(); render(); },
+  grpdel: () => { const g = grp(GF.id); const n = Object.values(D.shop).filter(x => !x.del && x.grp === g.id).length; if (!confirm(`Usunąć dział „${g.name}”?${n ? ` Produkty z tego działu (${n}) trafią do „Inne”.` : ''}`)) return; const c = grpCfg(); c.groups = c.groups.filter(x => x.id !== g.id); put('cfg', c, true); GF = null; openGrpList(); render(); },
+  grpreset: () => { if (!confirm('Przywrócić domyślne działy sklepu? Własne działy i zmiany słów kluczowych zostaną usunięte.')) return; put('cfg', { id: 'shopgrp', groups: DEF_GROUPS.map(g => ({ id: g[0], name: g[1], emoji: g[2], kw: g[3] })) }, true); paintSheet(); render(); },
   slistadd: () => { const n = (prompt('Nazwa nowej listy (np. Drogeria, Na działkę):') || '').trim(); if (!n) return; const c = clone(D.cfg.shopcfg || { id: 'shopcfg', lists: shopLists() }); const id = 'l' + uid(); c.lists.push({ id, name: n.slice(0, 24), emoji: '🛍️' }); put('cfg', c, true); UI.slist = id; render(); },
   listdel: el => { const l = shopLists().find(x => x.id === el.dataset.v); if (!l || !confirm(`Usunąć listę „${l.name}” razem z jej produktami?`)) return; const c = clone(D.cfg.shopcfg); c.lists.find(x => x.id === l.id).del = true; put('cfg', c, true); shopItems(l.id).forEach(x => put('shop', Object.assign({}, x, { del: true }), true)); render(); },
   slotadd: () => { const n = (prompt('Nazwa posiłku dnia (np. II śniadanie, Podwieczorek):') || '').trim(); if (!n) return; const c = clone(D.cfg.mealcfg || { id: 'mealcfg', slots: slots() }); c.slots.push({ id: 's' + uid(), name: n.slice(0, 24), emoji: '🍽️' }); put('cfg', c); },
@@ -1649,6 +1708,7 @@ document.addEventListener('input', e => {
   if (el.dataset.in === 'msgtxt') { UI.msgtxt = el.value; return; }
   if (el.dataset.mi && MF) { MF[el.dataset.mi] = el.value; return; }
   if (el.dataset.si && SF) { SF[el.dataset.si] = el.value; return; }
+  if (el.dataset.gi && GF) { GF[el.dataset.gi] = el.value; if (el.dataset.gi === 'emoji') { paintSheet(); const x = $('[data-gi="emoji"]'); if (x) { x.focus(); x.setSelectionRange(99, 99); } } return; }
   if (el.dataset.li && LF) { LF[el.dataset.li] = el.value; return; }
   if (el.dataset.fi && F) { F[el.dataset.fi] = el.value; return; }
   if (el.dataset.ci && CF) { CF[el.dataset.ci] = el.value; if (el.dataset.ci === 'emoji') { paintSheet(); const x = $('[data-ci="emoji"]'); if (x) { x.focus(); x.setSelectionRange(99, 99); } } return; }
