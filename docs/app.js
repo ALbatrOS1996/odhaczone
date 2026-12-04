@@ -1,7 +1,7 @@
 /* ===== Odhaczone – wspólna lista celów na miesiąc ===== */
 'use strict';
 
-const VERSION = '3.1';
+const VERSION = '3.2';
 const LS_DATA = 'odh-data-v1', LS_DEV = 'odh-device-v1';
 const OWNERS = ['justyna', 'marcin', 'wspolne'];
 const TYPES = ['cats', 'goals', 'checks', 'cfg', 'logs', 'meals', 'shop', 'msgs'];
@@ -931,8 +931,31 @@ const ncfg = () => D.cfg.notify || { id: 'notify', u: 1, justyna: '', marcin: ''
 const otherPerson = () => V.me === 'justyna' ? 'marcin' : V.me === 'marcin' ? 'justyna' : '';
 const hasPush = o => !!(o && ncfg()[o]);
 const quickMsgs = () => (ncfg().quick && ncfg().quick.length ? ncfg().quick : DEF_QUICK);
-const msgsAll = () => Object.values(D.msgs).filter(m => !m.del).sort((a, b) => (b.c || 0) - (a.c || 0));
-const unread = () => V.me ? msgsAll().filter(m => m.to === V.me && (m.c || 0) > (V.msgSeen || 0)).length : 0;
+const REACTS = ['👍', '❤️', '😂', '👌', '🙏'];
+// wiadomości żyją tylko do końca dnia – starsze są kasowane (zostaje pusty „nagrobek” do synchronizacji)
+const msgsAll = () => Object.values(D.msgs).filter(m => !m.del && m.c && ymd(new Date(m.c)) === today()).sort((a, b) => (b.c || 0) - (a.c || 0));
+const unread = () => V.me ? msgsAll().filter(m => m.to === V.me && !m.seen && (m.c || 0) > (V.msgSeen || 0)).length : 0;
+function pruneMsgs() {
+  const t = today(); let n = 0;
+  Object.values(D.msgs).forEach(m => {
+    if (m.del && !m.text) return;
+    if (m.del || !m.c || ymd(new Date(m.c)) !== t) { put('msgs', { id: m.id, del: true }, true); n++; }
+  });
+  if (n) render();
+}
+function markRead() {
+  if (!V.me) return;
+  const now = Date.now(), xs = msgsAll().filter(m => m.to === V.me && !m.seen);
+  xs.forEach(m => put('msgs', Object.assign({}, m, { seen: now }), true));
+  if (xs.length) sync();
+}
+async function reactMsg(id, r) {
+  const m = D.msgs[id]; if (!m || m.to !== V.me) return;
+  const re = m.re === r ? '' : r;
+  put('msgs', Object.assign({}, m, { re, seen: m.seen || Date.now() }), true); sync(); buzz(12);
+  if (re && hasPush(m.from)) pushNtfy(ncfg()[m.from], person(V.me).name, `${re} na „${m.text}”`, { priority: 3, tags: ['white_check_mark'] });
+  refreshSheet(); render();
+}
 
 async function sendMsg(text) {
   text = (text || '').trim(); if (!text) return;
@@ -941,18 +964,24 @@ async function sendMsg(text) {
   const m = { id: uid(), from: V.me, to, text, c: Date.now() };
   put('msgs', m, true); sync();
   let pushed = false;
-  if (hasPush(to)) pushed = await pushNtfy(ncfg()[to], person(V.me).name, text);
+  if (hasPush(to)) {
+    // przyciski w powiadomieniu ntfy: odpowiedź idzie prosto na kanał nadawcy, bez otwierania aplikacji
+    const back = hasPush(V.me) ? (V.ntfyServer || 'https://ntfy.sh/').replace(/\/?$/, '/') + encodeURIComponent(ncfg()[V.me]) : '';
+    const actions = back ? [['👍 OK', '👍'], ['❤️', '❤️'], ['👀 Przeczytane', '👀 Przeczytane']].map(([label, r]) => ({ action: 'http', label, url: back, method: 'POST', body: `${r} – „${text}”`, headers: { Title: 'Odhaczone · ' + person(to).name }, clear: true })) : undefined;
+    pushed = await pushNtfy(ncfg()[to], person(V.me).name, text, { actions });
+  }
   toast(`Wysłano do: <b>${esc(person(to).name)}</b>${hasPush(to) ? (pushed ? ' · 🔔 powiadomienie poszło' : ' · ⚠️ push nie doszedł (brak sieci?)') : ' · bez powiadomienia push (brak kanału ntfy)'}`, 3500);
   UI.msgtxt = ''; buzz(20); refreshSheet(); render();
 }
-async function pushNtfy(topic, title, message) {
+async function pushNtfy(topic, title, message, extra) {
   try {
-    const r = await fetch(V.ntfyServer || 'https://ntfy.sh/', { method: 'POST', body: JSON.stringify({ topic, title: 'Odhaczone · ' + title, message, priority: 4, tags: ['speech_balloon'], click: location.origin + location.pathname }) });
+    const r = await fetch(V.ntfyServer || 'https://ntfy.sh/', { method: 'POST', body: JSON.stringify(Object.assign({ topic, title: 'Odhaczone · ' + title, message, priority: 4, tags: ['speech_balloon'], click: location.origin + location.pathname }, extra || {})) });
     return r.ok;
   } catch (e) { return false; }
 }
 function openMsgs() {
-  if (V.me) { V.msgSeen = Date.now(); saveDev(); render(); }
+  pruneMsgs();
+  if (V.me) { V.msgSeen = Date.now(); saveDev(); markRead(); render(); }
   openSheet(msgsHtml, { live: true });
 }
 function msgsHtml() {
@@ -963,7 +992,14 @@ function msgsHtml() {
   ${hasPush(to) ? `<div class="hint" style="margin:-6px 4px 12px">🔔 ${esc(person(to).name)} dostanie powiadomienie na telefon.</div>` : `<div class="note-box">🔕 ${esc(person(to).name)} nie ma jeszcze kanału powiadomień – wiadomość pojawi się dopiero po otwarciu aplikacji. <button class="linkbtn" data-a="pushhelp">Jak włączyć?</button></div>`}
   <div class="qgrid">${quickMsgs().map(q => `<button class="qmsg" data-a="msgquick" data-t="${esc(q)}">${esc(q)}</button>`).join('')}</div>
   <div class="qc-in" style="margin:12px 0 18px"><input id="msgtxt" data-in="msgtxt" value="${esc(UI.msgtxt || '')}" placeholder="Własna wiadomość…" maxlength="200" autocomplete="off" enterkeyhint="send"><button class="qc-btn" data-a="msgsend" aria-label="Wyślij">${ic('right', 22, 2.4)}</button></div>
-  ${ms.length ? `<div class="sec-title" style="margin-top:4px">Ostatnie</div><div class="rows"><div class="hist">${ms.map(m => `<div class="h ${m.from === V.me ? 'mine' : ''}">${avatar(m.from, 'sm')}<span class="t">${esc(m.text)}</span><span class="w">${timeAgo(m.c)}</span></div>`).join('')}</div></div>` : ''}`;
+  ${ms.length ? `<div class="sec-title" style="margin-top:4px">Dzisiaj</div><div class="rows"><div class="hist">${ms.map(msgRow).join('')}</div></div><div class="hint" style="text-align:center;margin-top:8px">Wiadomości znikają same o północy – nic się nie archiwizuje.</div>` : `<div class="hint" style="text-align:center">Wiadomości są tylko z dzisiaj – o północy znikają same.</div>`}`;
+}
+function msgRow(m) {
+  const mine = m.from === V.me, hm = d => new Date(d).toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
+  let st = '';
+  if (mine) st = `<span class="mst ${m.seen ? 'on' : ''}">${m.seen ? `✓✓ Przeczytane ${hm(m.seen)}` : '✓ Wysłane'}${m.re ? ` · <span class="mre">${esc(m.re)}</span>` : ''}</span>`;
+  else st = `<span class="reacts">${REACTS.map(r => `<button class="${m.re === r ? 'on' : ''}" data-a="msgreact" data-v="${m.id}" data-r="${r}" aria-label="Reakcja ${r}">${r}</button>`).join('')}</span>`;
+  return `<div class="h msg ${mine ? 'mine' : ''}">${avatar(m.from, 'sm')}<div class="mb"><span class="t">${esc(m.text)}</span>${st}</div><span class="w">${hm(m.c)}</span></div>`;
 }
 function pushHelpHtml() {
   const me = V.me, topic = me ? ncfg()[me] : '';
@@ -1472,6 +1508,10 @@ function applyRemote(items) {
     if (t === 'checks' && !firstSync && e.by && e.by !== V.me && e.v > 0 && (!cur || (cur.v || 0) < e.v) && D.goals[e.g]) notes.push({ by: e.by, title: D.goals[e.g].title });
     if (t === 'logs' && !firstSync && !cur && !e.del && e.by && e.by !== V.me) notes.push({ by: e.by, title: e.title });
     if (t === 'msgs' && !firstSync && !cur && V.me && e.to === V.me && e.from !== V.me && Date.now() - (e.c || 0) < 864e5) incoming.push(e);
+    if (t === 'msgs' && !firstSync && cur && !e.del && V.me && e.from === V.me) {
+      if (e.re && e.re !== cur.re) notes.push({ by: e.to, msg: `${e.re} na „${e.text}”` });
+      else if (e.seen && !cur.seen) notes.push({ by: e.to, msg: `przeczytane: „${e.text}”` });
+    }
     D[t][it.id] = e; changed = true;
     const k = t + '/' + it.id; if (D.dirty[k] && D.dirty[k] <= e.u) delete D.dirty[k];
   });
@@ -1480,9 +1520,11 @@ function applyRemote(items) {
     if (navigator.vibrate && V.vibrate) try { navigator.vibrate([200, 100, 200]); } catch (e) { }
     if ('Notification' in window && Notification.permission === 'granted' && navigator.serviceWorker) navigator.serviceWorker.ready.then(r => r.showNotification(person(m.from).name, { body: m.text, icon: 'icon-192.png', badge: 'icon-192.png', tag: m.id, vibrate: [200, 100, 200] })).catch(() => { });
   });
-  if (V.notify && notes.length) {
-    const n = notes[notes.length - 1];
-    toast(`${avatar(n.by, 'sm')} <span><b>${esc(person(n.by).name)}</b> – zrobione: ${esc(n.title)}${notes.length > 1 ? ` <span style="opacity:.7">(+${notes.length - 1})</span>` : ''}</span>`, 3500);
+  const mnotes = notes.filter(n => n.msg);
+  mnotes.forEach(n => toast(`${avatar(n.by, 'sm')} <span><b>${esc(person(n.by).name)}</b> ${esc(n.msg)}</span>`, 3500));
+  if (V.notify && notes.length > mnotes.length) {
+    const nn = notes.filter(n => !n.msg), n = nn[nn.length - 1];
+    toast(`${avatar(n.by, 'sm')} <span><b>${esc(person(n.by).name)}</b> – zrobione: ${esc(n.title)}${nn.length > 1 ? ` <span style="opacity:.7">(+${nn.length - 1})</span>` : ''}</span>`, 3500);
   }
   return changed;
 }
@@ -1593,6 +1635,7 @@ const A = {
   // wiadomości
   msgs: () => { closeMenu(); openMsgs(); },
   msgquick: el => sendMsg(el.dataset.t),
+  msgreact: el => reactMsg(el.dataset.v, el.dataset.r),
   msgsend: () => sendMsg(UI.msgtxt),
   pushhelp: () => openSheet(pushHelpHtml, { live: true }),
   pushnew: () => { if (!V.me) { openWhoAmI(false); return; } const c = clone(ncfg()); c[V.me] = 'odhaczone-' + V.me + '-' + Math.random().toString(36).slice(2, 8) + Math.random().toString(36).slice(2, 8); put('cfg', c); refreshSheet(); },
@@ -1750,6 +1793,8 @@ document.addEventListener('visibilitychange', () => {
     if (UI.month === UI._lastToday) { /* nic */ }
     const t = today(); if (UI._lastToday && UI._lastToday !== t) { UI.sel = t; UI.month = t.slice(0, 7); render(); }
     UI._lastToday = t;
+    pruneMsgs();
+    if (SH && SH.render === msgsHtml) markRead();
     sync();
   }
 });
@@ -1758,6 +1803,7 @@ window.addEventListener('online', () => sync());
 /* ---------- start ---------- */
 UI._lastToday = today();
 applyLook();
+pruneMsgs();
 render();
 readHashLink();
 if (!V.me) openWhoAmI(true);
